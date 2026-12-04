@@ -14,12 +14,14 @@
     "node": ">=22"
   },
   "dependencies": {
-    "@supabase/supabase-js": "^2.118.0",
+    "@firebase/eslint-plugin-security-rules": "^0.0.2",
     "@tailwindcss/vite": "^4.3.3",
     "bcryptjs": "^3.0.3",
     "cheerio": "^1.2.0",
     "cookie-parser": "^1.4.7",
+    "eslint": "^10.16.0",
     "express": "^4.21.2",
+    "firebase": "^13.4.0",
     "lucide-react": "^1.65.0",
     "multer": "^2.5.0",
     "react": "^19.3.1",

@@ -1,10 +1,11 @@
 import { VisitorActivity, VisitorLog, VisitorPageVisit } from '../types';
-import { getSupabase } from '../supabase';
+import { upsertVisitorSessionInFirestore } from './firebaseService';
 import { safeStorage } from './storage';
 
 const VISITOR_LOGS_STORAGE_KEY = 'yc_portfolio_visitor_logs_v1';
 const SESSION_ID_STORAGE_KEY = 'yc_visitor_session_id_v1';
 const SESSION_IP_STORAGE_KEY = 'yc_visitor_ip_v1';
+const SESSION_FIRESTORE_CREATED_KEY = 'yc_visitor_fs_created_v1';
 const MAX_LOCAL_VISITOR_LOGS = 200;
 const MAX_PAGES_PER_SESSION = 50;
 const MAX_ACTIVITIES_PER_SESSION = 100;
@@ -12,8 +13,6 @@ const MAX_ACTIVITIES_PER_SESSION = 100;
 let activeSession: VisitorLog | null = null;
 let sessionInitPromise: Promise<VisitorLog> | null = null;
 let syncTimer: number | null = null;
-let hasInsertedBasicFallback = false;
-let rpcUnsupported = false;
 let recordedVideos = new Set<string>();
 let recordedIdCardInteraction = false;
 
@@ -275,7 +274,7 @@ async function ensureSession(initialPath: string): Promise<VisitorLog> {
           if (activeSession && ip !== 'Unavailable') {
             activeSession = { ...activeSession, ipAddress: ip };
             upsertLocalVisitorLog(activeSession);
-            scheduleSupabaseSync();
+            scheduleFirestoreSync();
           }
         });
       }
@@ -317,80 +316,38 @@ async function ensureSession(initialPath: string): Promise<VisitorLog> {
   }
 }
 
-async function syncSessionToSupabase(): Promise<void> {
+async function syncSessionToFirestore(): Promise<void> {
   if (!activeSession) return;
-  const supabase = getSupabase();
-  if (!supabase) return;
-
-  const snapshot = activeSession;
-
-  if (!rpcUnsupported) {
-    try {
-      const { error } = await supabase.rpc('upsert_visitor_session', {
-        p_session_id: snapshot.sessionId,
-        p_ip_address: snapshot.ipAddress,
-        p_browser_name: snapshot.browserName,
-        p_os_name: snapshot.osName,
-        p_device_type: snapshot.deviceType,
-        p_page_path: snapshot.pagePath,
-        p_pages_visited: snapshot.pagesVisited,
-        p_activities: snapshot.activities,
-        p_timezone: snapshot.timezone,
-        p_referrer: snapshot.referrer,
-        p_visited_at: snapshot.visitedAt,
-        p_last_active_at: snapshot.lastActiveAt
-      });
-
-      if (!error) return;
-
-      const msg = error.message || '';
-      if (
-        error.code === '42883' ||
-        error.code === 'PGRST202' ||
-        msg.includes('upsert_visitor_session')
-      ) {
-        rpcUnsupported = true;
-      } else {
-        return;
-      }
-    } catch {
-      return;
-    }
+  let hasCreated = false;
+  try {
+    hasCreated = window.sessionStorage?.getItem(SESSION_FIRESTORE_CREATED_KEY) === '1';
+  } catch {
+    hasCreated = false;
   }
 
-  // Fallback for legacy table without upsert_visitor_session RPC
-  if (rpcUnsupported && !hasInsertedBasicFallback) {
-    hasInsertedBasicFallback = true;
+  const ok = await upsertVisitorSessionInFirestore(activeSession, hasCreated);
+  if (ok && !hasCreated) {
     try {
-      await supabase.from('visitor_logs').insert({
-        ip_address: snapshot.ipAddress,
-        browser_name: snapshot.browserName,
-        os_name: snapshot.osName,
-        device_type: snapshot.deviceType,
-        page_path: snapshot.pagePath,
-        timezone: snapshot.timezone,
-        referrer: snapshot.referrer,
-        visited_at: snapshot.visitedAt
-      });
+      window.sessionStorage?.setItem(SESSION_FIRESTORE_CREATED_KEY, '1');
     } catch {
-      // Ignore fallback insert failures
+      // Ignore sessionStorage errors
     }
   }
 }
 
-function scheduleSupabaseSync(immediate = false): void {
+function scheduleFirestoreSync(immediate = false): void {
   if (typeof window === 'undefined') return;
   if (syncTimer !== null) {
     window.clearTimeout(syncTimer);
     syncTimer = null;
   }
   if (immediate) {
-    void syncSessionToSupabase();
+    void syncSessionToFirestore();
     return;
   }
   syncTimer = window.setTimeout(() => {
     syncTimer = null;
-    void syncSessionToSupabase();
+    void syncSessionToFirestore();
   }, 900);
 }
 
@@ -434,7 +391,7 @@ export async function recordVisitorPageVisit(pagePath = '/', pageLabel?: string)
         lastActiveAt: now
       };
       upsertLocalVisitorLog(activeSession);
-      scheduleSupabaseSync(isInitialLanding);
+      scheduleFirestoreSync(isInitialLanding);
     }
   } catch {
     // Silent capture should never disrupt the visitor experience
@@ -491,7 +448,7 @@ export async function trackVisitorActivity(
       lastActiveAt: now
     };
     upsertLocalVisitorLog(activeSession);
-    scheduleSupabaseSync(false);
+    scheduleFirestoreSync(false);
   } catch {
     // Never interrupt user interactions
   }
@@ -658,7 +615,7 @@ export function installVisitorActivityListeners(): () => void {
     if (syncTimer !== null) {
       window.clearTimeout(syncTimer);
       syncTimer = null;
-      void syncSessionToSupabase();
+      void syncSessionToFirestore();
     }
   };
 

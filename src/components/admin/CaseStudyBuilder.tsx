@@ -271,7 +271,7 @@ export const CaseStudyBuilder: React.FC<CaseStudyBuilderProps> = ({
       }
       handleUpdateSection(selectedSection.id, { blocks });
       const skipped = uploaded.length - imageAssets.length;
-      setSectionUploadMessage(`${imageAssets.length} image${imageAssets.length === 1 ? '' : 's'} uploaded to Supabase and added to ${selectedSection.navigationLabel || selectedSection.heading}.${skipped ? ` ${skipped} non-image file${skipped === 1 ? '' : 's'} skipped.` : ''}${failures.length ? ` ${failures.join(' · ')}` : ''}`);
+      setSectionUploadMessage(`${imageAssets.length} image${imageAssets.length === 1 ? '' : 's'} uploaded to Firebase and added to ${selectedSection.navigationLabel || selectedSection.heading}.${skipped ? ` ${skipped} non-image file${skipped === 1 ? '' : 's'} skipped.` : ''}${failures.length ? ` ${failures.join(' · ')}` : ''}`);
     } else {
       setSectionUploadMessage(failures.join(' · ') || 'No images were uploaded.');
     }
@@ -532,7 +532,7 @@ export const CaseStudyBuilder: React.FC<CaseStudyBuilderProps> = ({
                         ? 'Select multiple images to add them as Design System carousel slides.'
                         : selectedSection.type === 'product'
                           ? 'Select one or more images. They will stack vertically at the same size as images in other sections.'
-                          : `Choose an image file to upload directly to Supabase and attach it to ${selectedSection.navigationLabel || selectedSection.heading}.`}
+                          : `Choose an image file to upload directly to Firebase and attach it to ${selectedSection.navigationLabel || selectedSection.heading}.`}
                     </p>
                     <p className="text-[#ffb17d] text-[11px] mt-2">{selectedSectionImageCount} image{selectedSectionImageCount === 1 ? '' : 's'} attached to this section</p>
                   </div>

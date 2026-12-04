@@ -1,0 +1,355 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =====================================================
+    // Primitive Helpers (Phase 3)
+    // =====================================================
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        (isVerifiedEmail() && (
+          request.auth.token.email == 'yogendrachaudhary1011@gmail.com' ||
+          request.auth.token.email == 'zanewick123@gmail.com'
+        )) ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function optStr(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function optBool(data, key) {
+      return !(key in data) || data[key] is bool;
+    }
+
+    function optNum(data, key) {
+      return !(key in data) || data[key] is number;
+    }
+
+    function optMap(data, key) {
+      return !(key in data) || data[key] is map;
+    }
+
+    function optList(data, key, maxLen) {
+      return !(key in data) || (data[key] is list && data[key].size() <= maxLen);
+    }
+
+    // =====================================================
+    // Entity Validation Blueprints (Pillar 2)
+    // =====================================================
+    function isValidSiteSettings(data) {
+      return data.keys().hasAll(['siteTitle', 'brandName', 'brandRole', 'updatedAt'])
+        && data.keys().hasOnly([
+          'siteTitle', 'brandName', 'brandRole', 'email', 'phone', 'location',
+          'aboutIntro', 'aboutDetails', 'siteCopy', 'homeSections', 'homeSectionOrder',
+          'aboutSections', 'aboutSectionOrder', 'profileImage', 'aboutVideo',
+          'certificates', 'behanceUrl', 'linkedinUrl', 'availabilityText',
+          'availabilityStatus', 'footerText', 'footerSubtitle', 'resumeUrl',
+          'seo', 'updatedAt'
+        ])
+        && data.siteTitle is string && data.siteTitle.size() >= 1 && data.siteTitle.size() <= 200
+        && data.brandName is string && data.brandName.size() >= 1 && data.brandName.size() <= 120
+        && data.brandRole is string && data.brandRole.size() >= 1 && data.brandRole.size() <= 120
+        && data.updatedAt is timestamp
+        && optStr(data, 'email', 200)
+        && optStr(data, 'phone', 60)
+        && optStr(data, 'location', 120)
+        && optStr(data, 'aboutIntro', 4000)
+        && optStr(data, 'aboutDetails', 4000)
+        && optMap(data, 'siteCopy')
+        && optMap(data, 'homeSections')
+        && optList(data, 'homeSectionOrder', 10)
+        && optMap(data, 'aboutSections')
+        && optList(data, 'aboutSectionOrder', 10)
+        && optStr(data, 'profileImage', 250000)
+        && optStr(data, 'aboutVideo', 250000)
+        && optList(data, 'certificates', 30)
+        && optStr(data, 'behanceUrl', 500)
+        && optStr(data, 'linkedinUrl', 500)
+        && optStr(data, 'availabilityText', 400)
+        && optStr(data, 'availabilityStatus', 80)
+        && optStr(data, 'footerText', 200)
+        && optStr(data, 'footerSubtitle', 200)
+        && optStr(data, 'resumeUrl', 600000)
+        && optMap(data, 'seo');
+    }
+
+    function isValidProject(data) {
+      return data.keys().hasAll(['id', 'title', 'slug', 'category', 'status', 'order', 'route', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'title', 'slug', 'shortSummary', 'introduction', 'heroSubtitle',
+          'summary', 'heroImage', 'coverImage', 'coverClass', 'category',
+          'categoryLabel', 'mediaNote', 'year', 'order', 'displayOrder',
+          'status', 'featured', 'route', 'role', 'duration', 'deliverables',
+          'deliverableGroups', 'figmaUrl', 'figmaButtonText', 'showFigmaButton',
+          'externalProjectUrl', 'showExternalProjectButton', 'sections', 'theme',
+          'seo', 'createdAt', 'updatedAt', 'problem', 'challenge', 'insights',
+          'keyDecisions', 'solution', 'whyWorks', 'whatNeededWork',
+          'designSystem', 'product', 'learnings', 'whatDoDifferently',
+          'projectConstraints'
+        ])
+        && isValidId(data.id)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && isValidId(data.slug)
+        && data.category in ['product', 'archive']
+        && data.status in ['published', 'draft']
+        && data.order is number
+        && data.route is string && data.route.size() >= 1 && data.route.size() <= 200
+        && data.updatedAt is timestamp
+        && optStr(data, 'shortSummary', 2000)
+        && optStr(data, 'introduction', 5000)
+        && optStr(data, 'heroSubtitle', 2000)
+        && optStr(data, 'summary', 5000)
+        && optMap(data, 'heroImage')
+        && optStr(data, 'coverImage', 250000)
+        && optStr(data, 'coverClass', 120)
+        && optStr(data, 'categoryLabel', 120)
+        && optStr(data, 'mediaNote', 500)
+        && optStr(data, 'year', 32)
+        && optNum(data, 'displayOrder')
+        && optBool(data, 'featured')
+        && optStr(data, 'role', 200)
+        && optStr(data, 'duration', 120)
+        && optList(data, 'deliverables', 50)
+        && optList(data, 'deliverableGroups', 20)
+        && optStr(data, 'figmaUrl', 1000)
+        && optStr(data, 'figmaButtonText', 120)
+        && optBool(data, 'showFigmaButton')
+        && optStr(data, 'externalProjectUrl', 1000)
+        && optBool(data, 'showExternalProjectButton')
+        && optList(data, 'sections', 50)
+        && optMap(data, 'theme')
+        && optMap(data, 'seo')
+        && optStr(data, 'createdAt', 64)
+        && optMap(data, 'problem')
+        && optMap(data, 'challenge')
+        && optMap(data, 'insights')
+        && optMap(data, 'keyDecisions')
+        && optMap(data, 'solution')
+        && optMap(data, 'whyWorks')
+        && optMap(data, 'whatNeededWork')
+        && optMap(data, 'designSystem')
+        && optMap(data, 'product')
+        && optMap(data, 'learnings')
+        && optMap(data, 'whatDoDifferently')
+        && optMap(data, 'projectConstraints');
+    }
+
+    function isValidExperience(data) {
+      return data.keys().hasAll(['id', 'role', 'company', 'order', 'visible', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'role', 'company', 'dates', 'duration', 'current', 'headline',
+          'description', 'tags', 'certificates', 'order', 'visible', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.role is string && data.role.size() >= 1 && data.role.size() <= 200
+        && data.company is string && data.company.size() >= 1 && data.company.size() <= 240
+        && data.order is number
+        && data.visible is bool
+        && data.updatedAt is timestamp
+        && optStr(data, 'dates', 120)
+        && optStr(data, 'duration', 120)
+        && optBool(data, 'current')
+        && optStr(data, 'headline', 1000)
+        && optStr(data, 'description', 4000)
+        && optList(data, 'tags', 40)
+        && optList(data, 'certificates', 30);
+    }
+
+    function isValidEducation(data) {
+      return data.keys().hasAll(['id', 'title', 'institution', 'order', 'visible', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'title', 'institution', 'location', 'dates', 'status',
+          'program', 'year', 'description', 'tags', 'order', 'visible', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.institution is string && data.institution.size() >= 1 && data.institution.size() <= 240
+        && data.order is number
+        && data.visible is bool
+        && data.updatedAt is timestamp
+        && optStr(data, 'location', 200)
+        && optStr(data, 'dates', 120)
+        && optStr(data, 'status', 80)
+        && optStr(data, 'program', 80)
+        && optStr(data, 'year', 40)
+        && optStr(data, 'description', 2000)
+        && optList(data, 'tags', 40);
+    }
+
+    function isValidMediaAsset(data) {
+      return data.keys().hasAll(['id', 'name', 'url', 'mimeType', 'size', 'uploadedAt'])
+        && data.keys().hasOnly(['id', 'name', 'url', 'mimeType', 'size', 'uploadedAt'])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 240
+        && data.url is string && data.url.size() >= 1 && data.url.size() <= 750000
+        && data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 120
+        && data.size is number && data.size >= 0
+        && data.uploadedAt is string && data.uploadedAt.size() >= 1 && data.uploadedAt.size() <= 64;
+    }
+
+    function isValidVisitorLog(data) {
+      return data.keys().hasAll([
+          'id', 'sessionId', 'ipAddress', 'browserName', 'osName', 'deviceType',
+          'pagePath', 'pagesVisited', 'activities', 'timezone', 'referrer',
+          'visitedAt', 'lastActiveAt', 'serverVisitedAt', 'serverLastActiveAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'sessionId', 'ipAddress', 'browserName', 'osName', 'deviceType',
+          'pagePath', 'pagesVisited', 'activities', 'timezone', 'referrer',
+          'visitedAt', 'lastActiveAt', 'serverVisitedAt', 'serverLastActiveAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.sessionId)
+        && data.ipAddress is string && data.ipAddress.size() <= 100
+        && data.browserName is string && data.browserName.size() <= 120
+        && data.osName is string && data.osName.size() <= 120
+        && data.deviceType is string && data.deviceType.size() <= 60
+        && data.pagePath is string && data.pagePath.size() >= 1 && data.pagePath.size() <= 300
+        && data.pagesVisited is list && data.pagesVisited.size() <= 50
+        && (data.pagesVisited.size() == 0 || data.pagesVisited[0] is map)
+        && data.activities is list && data.activities.size() <= 100
+        && (data.activities.size() == 0 || data.activities[0] is map)
+        && data.timezone is string && data.timezone.size() <= 120
+        && data.referrer is string && data.referrer.size() <= 500
+        && data.visitedAt is string && data.visitedAt.size() >= 1 && data.visitedAt.size() <= 64
+        && data.lastActiveAt is string && data.lastActiveAt.size() >= 1 && data.lastActiveAt.size() <= 64
+        && data.serverVisitedAt is timestamp
+        && data.serverLastActiveAt is timestamp;
+    }
+
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['uid', 'role', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'role', 'createdAt'])
+        && isValidId(data.uid)
+        && data.role == 'admin'
+        && optStr(data, 'email', 200)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPortfolioMeta(data) {
+      return data.keys().hasAll(['source', 'migratedAt', 'updatedAt'])
+        && data.keys().hasOnly(['source', 'migratedAt', 'projectCount', 'experienceCount', 'educationCount', 'mediaCount', 'updatedAt'])
+        && data.source is string && data.source.size() >= 1 && data.source.size() <= 120
+        && data.migratedAt is string && data.migratedAt.size() >= 1 && data.migratedAt.size() <= 64
+        && optNum(data, 'projectCount')
+        && optNum(data, 'experienceCount')
+        && optNum(data, 'educationCount')
+        && optNum(data, 'mediaCount')
+        && data.updatedAt is timestamp;
+    }
+
+    // =====================================================
+    // Collection Rules
+    // =====================================================
+    match /test/{testId} {
+      allow get: if testId == 'connection';
+    }
+
+    match /siteSettings/{settingId} {
+      allow get: if isValidId(settingId) && (settingId == 'primary' || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(settingId) && isValidSiteSettings(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(settingId) && isValidSiteSettings(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(settingId);
+    }
+
+    match /projects/{projectId} {
+      allow get: if isValidId(projectId) && (existing().status == 'published' || isAdmin());
+      allow list: if existing().status == 'published' || isAdmin();
+      allow create: if isAdmin() && isValidId(projectId) && isValidProject(incoming()) && incoming().id == projectId && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(projectId)
+        && isValidProject(incoming())
+        && incoming().id == existing().id
+        && incoming().updatedAt == request.time
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt);
+      allow delete: if isAdmin() && isValidId(projectId);
+    }
+
+    match /experience/{experienceId} {
+      allow get: if isValidId(experienceId) && (existing().visible == true || isAdmin());
+      allow list: if existing().visible == true || isAdmin();
+      allow create: if isAdmin() && isValidId(experienceId) && isValidExperience(incoming()) && incoming().id == experienceId && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(experienceId) && isValidExperience(incoming()) && incoming().id == existing().id && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(experienceId);
+    }
+
+    match /education/{educationId} {
+      allow get: if isValidId(educationId) && (existing().visible == true || isAdmin());
+      allow list: if existing().visible == true || isAdmin();
+      allow create: if isAdmin() && isValidId(educationId) && isValidEducation(incoming()) && incoming().id == educationId && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(educationId) && isValidEducation(incoming()) && incoming().id == existing().id && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(educationId);
+    }
+
+    match /media/{mediaId} {
+      allow get, list: if isAdmin();
+      allow create: if isAdmin() && isValidId(mediaId) && isValidMediaAsset(incoming()) && incoming().id == mediaId;
+      allow update: if isAdmin() && isValidId(mediaId) && isValidMediaAsset(incoming()) && incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(mediaId);
+    }
+
+    match /visitorLogs/{sessionId} {
+      allow get, list: if isAdmin();
+      allow delete: if isAdmin() && isValidId(sessionId);
+      allow create: if isValidId(sessionId)
+        && isValidVisitorLog(incoming())
+        && incoming().id == sessionId
+        && incoming().sessionId == sessionId
+        && incoming().serverVisitedAt == request.time
+        && incoming().serverLastActiveAt == request.time;
+      allow update: if isValidId(sessionId)
+        && isValidVisitorLog(incoming())
+        && incoming().id == existing().id
+        && incoming().sessionId == existing().sessionId
+        && incoming().visitedAt == existing().visitedAt
+        && incoming().serverVisitedAt == existing().serverVisitedAt
+        && incoming().serverLastActiveAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'ipAddress', 'pagePath', 'pagesVisited', 'activities', 'lastActiveAt', 'serverLastActiveAt'
+        ]);
+    }
+
+    match /admins/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(userId) && isValidAdminUser(incoming()) && incoming().uid == userId && incoming().createdAt == request.time;
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    match /portfolioMeta/{metaId} {
+      allow get: if isValidId(metaId) && (metaId == 'migration' || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(metaId) && isValidPortfolioMeta(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(metaId);
+    }
+  }
+}

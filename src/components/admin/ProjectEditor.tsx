@@ -215,7 +215,7 @@ export const ProjectEditor: React.FC<ProjectEditorProps> = ({
       }
     }
     setUploadMessage([
-      uploaded.length ? `${uploaded.length} file${uploaded.length === 1 ? '' : 's'} uploaded to Supabase and added to this project.` : '',
+      uploaded.length ? `${uploaded.length} file${uploaded.length === 1 ? '' : 's'} uploaded to Firebase and added to this project.` : '',
       failures.join(' · ')
     ].filter(Boolean).join(' '));
     setUploadingFiles(false);
@@ -332,7 +332,7 @@ export const ProjectEditor: React.FC<ProjectEditorProps> = ({
       activeSessionUrlsRef.current.clear();
       pendingSessionUrlsRef.current.clear();
     } catch (error) {
-      setValidationError(error instanceof Error ? error.message : 'Could not save the case study to Supabase.');
+      setValidationError(error instanceof Error ? error.message : 'Could not save the case study to Firebase Firestore.');
     } finally {
       setSavingProject(false);
     }
@@ -403,7 +403,7 @@ export const ProjectEditor: React.FC<ProjectEditorProps> = ({
             className="px-4 py-2 rounded bg-[#ff853a] hover:bg-[#ff721a] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer shadow-lg shadow-[#ff853a]/20"
           >
             <span className="material-symbols-rounded text-sm">publish</span>
-            <span>{savingProject ? 'Saving to Supabase…' : 'Publish project'}</span>
+            <span>{savingProject ? 'Saving to Firebase…' : 'Publish project'}</span>
           </button>
 
           <button
@@ -962,7 +962,7 @@ export const ProjectEditor: React.FC<ProjectEditorProps> = ({
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div>
                 <h3 className="text-white text-base font-semibold">Upload project media</h3>
-                <p className="text-zinc-400 text-sm mt-1">Choose images or videos here. They upload to Supabase and become available throughout this project editor.</p>
+                <p className="text-zinc-400 text-sm mt-1">Choose images or videos here. They upload to Firebase and become available throughout this project editor.</p>
                 <p className="text-zinc-500 text-xs mt-2">JPG, PNG, WebP, GIF, AVIF, MP4, WebM · up to 50 MB each</p>
               </div>
               <input

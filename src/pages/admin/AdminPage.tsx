@@ -7,12 +7,11 @@ import { BufferedTextInput, BufferedTextarea } from '../../components/admin/Buff
 import { SiteCopyEditor } from '../../components/admin/SiteCopyEditor';
 import { MediaUploadField } from '../../components/admin/MediaUploadField';
 import { MediaPreview } from '../../components/MediaPreview';
-import { SUPABASE_SQL_SCHEMA, VISITOR_LOGS_SQL_SCHEMA } from '../../supabase';
 import {
-  uploadMediaToSupabase,
-  fetchVisitorLogsFromSupabase,
-  clearVisitorLogsInSupabase
-} from '../../utils/supabaseService';
+  uploadMediaToFirebase,
+  fetchVisitorLogsFromFirestore,
+  clearVisitorLogsInFirestore
+} from '../../utils/firebaseService';
 import { findMediaUrlUsages } from '../../utils/mediaLifecycle';
 import { getLocalVisitorLogs, clearLocalVisitorLogs } from '../../utils/visitorTracking';
 import { inferMediaMimeType, compressAndOptimizeImage, isThumbnailLabelOrName } from '../../utils/media';
@@ -29,8 +28,6 @@ import {
   Command,
   Copy,
   ExternalLink,
-  Eye,
-  EyeOff,
   FileText,
   Filter,
   FolderKanban,
@@ -113,16 +110,17 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
     media,
     isAdmin,
     adminUser,
-    isSupabaseConnected,
+    isFirebaseConnected,
+    isMigratedToFirebase,
+    firebaseProjectId,
+    firebaseDatabaseId,
     cloudSaveStatus,
     cloudSaveError,
-    supabaseConfig,
-    updateSupabaseConfig,
-    syncAllProjectsToSupabase,
+    syncAllToFirebase,
+    seedMigratedDataToFirebase,
     saveProjectsNow,
-    login,
+    loginWithGoogle,
     logout,
-    changeAdminPassword,
     updateSettings,
     replaceSettingMedia,
     addProject,
@@ -151,14 +149,9 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
   >('overview');
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
-  // Login form state
-  const [username, setUsername] = useState('');
-  const [password, setPassword] = useState('');
+  // Login state (Firebase Google Sign-In)
   const [loginError, setLoginError] = useState('');
-  const [showLoginPassword, setShowLoginPassword] = useState(false);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
-  const [failedAttempts, setFailedAttempts] = useState(0);
-  const [lockoutSeconds, setLockoutSeconds] = useState(0);
 
   // Confirmation dialog modal state
   const [confirmDialog, setConfirmDialog] = useState<{
@@ -212,11 +205,6 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
   });
   const [eduTagsInput, setEduTagsInput] = useState('');
 
-  // Admin password management state
-  const [adminNewPassword, setAdminNewPassword] = useState('');
-  const [adminConfirmPassword, setAdminConfirmPassword] = useState('');
-  const [showAdminPassword, setShowAdminPassword] = useState(false);
-
   // Media upload state
   const [newMediaName, setNewMediaName] = useState('');
   const [newMediaUrl, setNewMediaUrl] = useState('');
@@ -236,22 +224,15 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
   const [notice, setNotice] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  // Supabase connection state
-  const [supabaseUrlInput, setSupabaseUrlInput] = useState(supabaseConfig.url || '');
-  const [supabaseKeyInput, setSupabaseKeyInput] = useState(supabaseConfig.key || '');
-  const [syncingSupabase, setSyncingSupabase] = useState(false);
-  const [showSqlModal, setShowSqlModal] = useState(false);
-  const [copiedSql, setCopiedSql] = useState(false);
+  // Firebase sync state
+  const [syncingFirebase, setSyncingFirebase] = useState(false);
+  const [seedingSnapshot, setSeedingSnapshot] = useState(false);
 
   // Visitor activity logs state
   const [visitorLogs, setVisitorLogs] = useState<VisitorLog[]>(() => getLocalVisitorLogs());
   const [loadingVisitors, setLoadingVisitors] = useState(false);
   const [visitorSearchQuery, setVisitorSearchQuery] = useState('');
-  const [visitorNeedsSetup, setVisitorNeedsSetup] = useState(false);
-  const [visitorNeedsUpgrade, setVisitorNeedsUpgrade] = useState(false);
   const [visitorLoadError, setVisitorLoadError] = useState<string | null>(null);
-  const [showVisitorSqlModal, setShowVisitorSqlModal] = useState(false);
-  const [copiedVisitorSql, setCopiedVisitorSql] = useState(false);
   const [expandedVisitorId, setExpandedVisitorId] = useState<string | null>(null);
 
   const showNotice = (msg: string) => {
@@ -263,15 +244,15 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
     item.certificates ?? (item.id === (experience.find((entry) => entry.visible) ?? experience[0])?.id ? settings.certificates ?? [] : []);
 
   const cloudStatusLabel = useMemo(() => {
-    if (cloudSaveStatus === 'saving') return 'Saving to Supabase…';
+    if (cloudSaveStatus === 'saving') return 'Saving to Firebase…';
     if (cloudSaveStatus === 'unsaved') return 'Unsaved changes';
     if (cloudSaveStatus === 'error') return 'Cloud save failed';
-    if (cloudSaveStatus === 'saved') return 'Saved to Supabase';
-    if (isSupabaseConnected) {
-      return isAdmin ? 'Supabase connected' : 'Supabase read-only';
+    if (cloudSaveStatus === 'saved') return 'Saved to Firebase';
+    if (isFirebaseConnected) {
+      return isAdmin ? 'Firebase connected' : 'Firebase read-only';
     }
     return 'Local persistence active';
-  }, [cloudSaveStatus, isSupabaseConnected, isAdmin]);
+  }, [cloudSaveStatus, isFirebaseConnected, isAdmin]);
 
   const handleCopy = (text: string, id: string) => {
     navigator.clipboard?.writeText(text);
@@ -279,39 +260,17 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
     setTimeout(() => setCopiedId(null), 2000);
   };
  
-  // Rate-limiting lockout countdown
-  useEffect(() => {
-    if (lockoutSeconds <= 0) return;
-    const timer = setInterval(() => {
-      setLockoutSeconds((prev) => (prev <= 1 ? 0 : prev - 1));
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [lockoutSeconds]);
-
-  const handleLoginSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (lockoutSeconds > 0) return;
-    if (!username.trim() || !password.trim()) {
-      setLoginError('Please enter both your email/username and password.');
-      return;
-    }
+  const handleGoogleLogin = async () => {
+    if (isLoggingIn) return;
     setIsLoggingIn(true);
     setLoginError('');
     try {
-      const success = await login(username, password);
-      if (success) {
+      const result = await loginWithGoogle();
+      if (result.success) {
         setLoginError('');
-        setFailedAttempts(0);
-        showNotice('Welcome back to Portfolio Studio!');
+        showNotice('Signed in with Google. Firebase workspace ready!');
       } else {
-        const nextAttempts = failedAttempts + 1;
-        setFailedAttempts(nextAttempts);
-        if (nextAttempts >= 5) {
-          setLockoutSeconds(30);
-          setLoginError('Too many failed attempts. Access locked for 30 seconds.');
-        } else {
-          setLoginError(`Sign-in failed. Please check your credentials.`);
-        }
+        setLoginError(result.error || 'Google sign-in failed. Please use an authorized admin Google account.');
       }
     } finally {
       setIsLoggingIn(false);
@@ -349,28 +308,17 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
     setLoadingVisitors(true);
     setVisitorLoadError(null);
     const localLogs = getLocalVisitorLogs();
-    if (!isSupabaseConnected) {
+    if (!isFirebaseConnected) {
       setVisitorLogs(localLogs);
-      setVisitorNeedsSetup(false);
-      setVisitorNeedsUpgrade(false);
       setLoadingVisitors(false);
       return;
     }
 
-    const result = await fetchVisitorLogsFromSupabase(150);
-    if (result.needsSetup) {
-      setVisitorNeedsSetup(true);
-      setVisitorNeedsUpgrade(false);
-      setVisitorLoadError(null);
-      setVisitorLogs(localLogs);
-    } else if (result.error) {
-      setVisitorNeedsSetup(false);
-      setVisitorNeedsUpgrade(Boolean(result.needsUpgrade));
+    const result = await fetchVisitorLogsFromFirestore(150);
+    if (result.error) {
       setVisitorLoadError(result.error);
       setVisitorLogs(localLogs);
     } else {
-      setVisitorNeedsSetup(false);
-      setVisitorNeedsUpgrade(Boolean(result.needsUpgrade));
       setVisitorLoadError(null);
       const localBySession = new Map(localLogs.map((item) => [item.sessionId, item]));
       const merged = result.logs.map((remote) => {
@@ -401,7 +349,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
     if (isAdmin && activeTab === 'visitors') {
       void loadVisitorLogs();
     }
-  }, [isAdmin, activeTab, isSupabaseConnected]);
+  }, [isAdmin, activeTab, isFirebaseConnected]);
 
   const filteredVisitorLogs = useMemo(() => {
     const query = visitorSearchQuery.trim().toLowerCase();
@@ -508,66 +456,32 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
             <h1>
               Welcome back<span>.</span>
             </h1>
-            <p className="admin-login-intro">Sign in to manage portfolio case studies, career timeline, and live settings.</p>
+            <p className="admin-login-intro">
+              Sign in with your authorized Google account via Firebase Authentication to manage case studies, career timeline, and live Firestore settings.
+            </p>
 
             {loginError && <div className="admin-login-error">{loginError}</div>}
 
-            <form onSubmit={handleLoginSubmit} className="admin-login-form">
-              <div>
-                <label>Email address or username</label>
-                <input
-                  className="admin-login-input"
-                  type="text"
-                  value={username}
-                  placeholder="name@domain.com"
-                  autoComplete="username"
-                  onChange={(e) => setUsername(e.target.value)}
-                  disabled={isLoggingIn || lockoutSeconds > 0}
-                  required
-                />
-              </div>
-
-              <div>
-                <label>Password</label>
-                <div className="relative">
-                  <input
-                    className="admin-login-input pr-10"
-                    type={showLoginPassword ? 'text' : 'password'}
-                    value={password}
-                    placeholder="••••••••••••"
-                    autoComplete="current-password"
-                    onChange={(e) => setPassword(e.target.value)}
-                    disabled={isLoggingIn || lockoutSeconds > 0}
-                    required
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowLoginPassword(!showLoginPassword)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-300 p-1 cursor-pointer"
-                    aria-label={showLoginPassword ? 'Hide password' : 'Show password'}
-                  >
-                    {showLoginPassword ? <EyeOff size={16} /> : <Eye size={16} />}
-                  </button>
-                </div>
-              </div>
-
+            <div className="admin-login-form">
               <button
-                type="submit"
-                disabled={isLoggingIn || lockoutSeconds > 0}
+                type="button"
+                onClick={() => void handleGoogleLogin()}
+                disabled={isLoggingIn}
                 className="admin-login-submit cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                {lockoutSeconds > 0 ? (
-                  <span>Locked ({lockoutSeconds}s)</span>
-                ) : isLoggingIn ? (
-                  <span>Authenticating…</span>
+                {isLoggingIn ? (
+                  <span>Signing in with Google…</span>
                 ) : (
                   <>
-                    <span>Enter Workspace</span>
+                    <span>Sign in with Google</span>
                     <ArrowUpRight size={17} />
                   </>
                 )}
               </button>
-            </form>
+              <p className="text-[11px] text-zinc-500 text-center pt-1">
+                Protected by Firebase Authentication &amp; Firestore Security Rules
+              </p>
+            </div>
 
             <div className="admin-login-footer">
               <button onClick={() => onNavigate('/')} className="admin-back-link cursor-pointer">
@@ -744,13 +658,13 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
               <i /> {cloudStatusLabel}
             </span>
             {isAdmin && (
-              <button type="button" disabled={syncingSupabase || !isSupabaseConnected} onClick={async () => {
-                setSyncingSupabase(true);
-                const result = await syncAllProjectsToSupabase();
-                setSyncingSupabase(false);
-                showNotice(result.success ? 'All changes saved to Supabase.' : result.message);
-              }} className="admin-save-changes-button" title={cloudSaveError || 'Save all pending changes to Supabase'}>
-                <CheckCircle2 size={14} /> {syncingSupabase ? 'Saving…' : 'Save Changes'}
+              <button type="button" disabled={syncingFirebase || !isFirebaseConnected} onClick={async () => {
+                setSyncingFirebase(true);
+                const result = await syncAllToFirebase({ markMigrated: true });
+                setSyncingFirebase(false);
+                showNotice(result.success ? 'All changes saved to Firebase.' : result.message);
+              }} className="admin-save-changes-button" title={cloudSaveError || 'Save all pending changes to Firebase Firestore'}>
+                <CheckCircle2 size={14} /> {syncingFirebase ? 'Saving…' : 'Save Changes'}
               </button>
             )}
             <button onClick={() => onNavigate('/')}>
@@ -870,19 +784,19 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                   </span>
                   <RefreshCw
                     size={16}
-                    className={isSupabaseConnected ? 'text-emerald-400' : 'text-amber-400'}
+                    className={isFirebaseConnected ? 'text-emerald-400' : 'text-amber-400'}
                   />
                 </div>
                 <div className="text-sm font-bold text-white mt-3 flex items-center gap-2">
                   <span
                     className={`w-2.5 h-2.5 rounded-full ${
-                      isSupabaseConnected ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'
+                      isFirebaseConnected ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'
                     }`}
                   />
-                  <span className="truncate">{isSupabaseConnected ? 'Supabase Connected' : 'Local Storage Mode'}</span>
+                  <span className="truncate">{isFirebaseConnected ? 'Firebase Connected' : 'Local Storage Mode'}</span>
                 </div>
                 <div className="text-xs text-zinc-400 mt-1 flex items-center justify-between">
-                  <span>{isSupabaseConnected ? 'PostgreSQL live sync' : 'Connect cloud DB'}</span>
+                  <span>{isFirebaseConnected ? 'Cloud Firestore live sync' : 'Connecting Firestore'}</span>
                   <span className="text-zinc-500 group-hover:text-white transition-colors">Settings →</span>
                 </div>
               </div>
@@ -1023,12 +937,12 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                   const { file: optimizedFile, dataUrl } = await compressAndOptimizeImage(file, { isThumbnail });
                   if (isAdmin) {
                     try {
-                      const result = await uploadMediaToSupabase(optimizedFile);
+                      const result = await uploadMediaToFirebase(optimizedFile);
                       if (result.url) {
                         return addMedia(file.name.replace(/\.[^.]+$/, ''), result.url, optimizedFile.type || inferMediaMimeType(file.name), optimizedFile.size);
                       }
                     } catch (e) {
-                      console.warn('Supabase media upload failed, fallback to optimized local data URI:', e);
+                      console.warn('Firebase media upload failed, fallback to optimized local data URI:', e);
                     }
                   }
                   if (dataUrl) {
@@ -1051,7 +965,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                   const result = await saveProjectsNow(nextProjects, removedUrls);
                   if (!result.success) {
                     if (createdProject) await deleteProject(createdProject.id);
-                    throw new Error(result.error || 'Could not save the case study to Supabase.');
+                    throw new Error(result.error || 'Could not save the case study to Firebase Firestore.');
                   }
                   const deletedCount = result.deletedMediaCount || 0;
                   const cleanupMsg =
@@ -1060,7 +974,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                       : '';
                   const warningMsg = result.error ? ` (${result.error})` : '';
                   showNotice(
-                    `${data.status === 'published' ? 'Published' : 'Saved draft'}: "${data.title || editingProject?.title || ''}". Saved to Supabase.${cleanupMsg}${warningMsg}`
+                    `${data.status === 'published' ? 'Published' : 'Saved draft'}: "${data.title || editingProject?.title || ''}". Saved to Firebase.${cleanupMsg}${warningMsg}`
                   );
                   setIsCreatingProject(false);
                   setEditingProject(null);
@@ -1409,7 +1323,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
             <div>
               <h2 className="text-xl sm:text-2xl font-bold text-white">Site &amp; Profile Settings</h2>
               <p className="text-zinc-400 text-xs sm:text-sm mt-1">
-                Update designer branding, contact information, credentials, and Supabase database connection.
+                Update designer branding, contact information, credentials, and Firebase Firestore synchronization.
               </p>
             </div>
 
@@ -1483,8 +1397,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                   isThumbnail={true}
                   landingSlot="id-card"
                   onUploadMedia={async (file) => {
-                    if (!isAdmin) throw new Error('Sign in to Supabase Auth before uploading media.');
-                    const result = await uploadMediaToSupabase(file);
+                    if (!isAdmin) throw new Error('Sign in with Google Admin before uploading media.');
+                    const result = await uploadMediaToFirebase(file);
                     if (!result.url) throw new Error(result.error || 'Image upload failed.');
                     return addMedia(file.name.replace(/\.[^.]+$/, '') || file.name, result.url, file.type, file.size);
                   }}
@@ -1527,7 +1441,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                         const file = input.files?.[0];
                         if (!file) return;
                         if (!isAdmin) {
-                          showNotice('Sign in to Supabase Auth before uploading media.');
+                          showNotice('Sign in with Google Admin before uploading media.');
                           input.value = '';
                           return;
                         }
@@ -1552,7 +1466,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                             }
                           }
                           setAboutVideoProgress(null);
-                          const result = await uploadMediaToSupabase(uploadFile);
+                          const result = await uploadMediaToFirebase(uploadFile);
                           if (!result.url) throw new Error(result.error || 'Video upload failed.');
                           const replaceRes = await replaceSettingMedia('aboutVideo', result.url, {
                             name: uploadFile.name.replace(/\.[^.]+$/, '') || uploadFile.name,
@@ -1756,13 +1670,13 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                       const file = input.files?.[0];
                       if (!file) return;
                       if (!isAdmin) {
-                        showNotice('Sign in to Supabase Auth before uploading your resume.');
+                        showNotice('Sign in with Google Admin before uploading your resume.');
                         input.value = '';
                         return;
                       }
                       setUploadingResume(true);
                       try {
-                        const result = await uploadMediaToSupabase(file);
+                        const result = await uploadMediaToFirebase(file);
                         if (!result.url) throw new Error(result.error || 'Resume upload failed.');
                         const saved = await saveResumeUpload(result.url, file.name, file.size);
                         if (!saved.success) throw new Error(saved.error || 'The uploaded PDF could not be saved as the current resume.');
@@ -1843,7 +1757,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
               <div className="pt-2">
                 <button
                   onClick={async () => {
-                    const result = await syncAllProjectsToSupabase();
+                    const result = await syncAllToFirebase({ markMigrated: true });
                     showNotice(result.message);
                   }}
                   className="px-5 py-2.5 bg-[#f37021] hover:bg-[#ff7e33] text-white rounded-lg text-xs sm:text-sm font-semibold cursor-pointer shadow-md transition-all"
@@ -1854,211 +1768,83 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
               </div>
             </details>
 
-            {/* ADMIN SECURITY & PASSWORD CARD */}
-            <details className="p-5 sm:p-6 bg-[#12131a] border border-white/10 rounded-xl group">
-              <summary className="flex cursor-pointer list-none items-center justify-between gap-3">
-                <span><strong className="text-base text-white">Admin security</strong><small className="mt-1 block text-xs text-zinc-400">Change the administrator password</small></span>
-                <ShieldCheck size={19} className="ml-auto text-[#f37021]" />
-                <ChevronRight size={16} className="shrink-0 text-zinc-500 transition-transform group-open:rotate-90" />
-              </summary>
-              <div className="pt-5 space-y-5">
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs uppercase text-zinc-400 mb-1.5 font-semibold">New Password</label>
-                  <div className="relative">
-                    <BufferedTextInput
-                      type={showAdminPassword ? 'text' : 'password'}
-                      value={adminNewPassword}
-                      onCommit={setAdminNewPassword}
-                      placeholder="Enter new password"
-                      className="w-full px-3 py-2.5 pr-10 rounded-lg bg-[#0d0e14] border border-white/10 text-white text-sm outline-none focus:border-[#f37021]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowAdminPassword(!showAdminPassword)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-300"
-                    >
-                      {showAdminPassword ? <EyeOff size={16} /> : <Eye size={16} />}
-                    </button>
-                  </div>
-                </div>
-                <div>
-                  <label className="block text-xs uppercase text-zinc-400 mb-1.5 font-semibold">Confirm New Password</label>
-                  <BufferedTextInput
-                    type={showAdminPassword ? 'text' : 'password'}
-                    value={adminConfirmPassword}
-                    onCommit={setAdminConfirmPassword}
-                    placeholder="Confirm new password"
-                    className="w-full px-3 py-2.5 rounded-lg bg-[#0d0e14] border border-white/10 text-white text-sm outline-none focus:border-[#f37021]"
-                  />
-                </div>
-              </div>
-
-              <div className="pt-1">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    if (!adminNewPassword.trim()) {
-                      showNotice('Please enter a new password.');
-                      return;
-                    }
-                    if (adminNewPassword !== adminConfirmPassword) {
-                      showNotice('Passwords do not match. Please try again.');
-                      return;
-                    }
-                    const ok = await changeAdminPassword(adminNewPassword);
-                    if (ok) {
-                      showNotice('Your Supabase Auth password was updated.');
-                      setAdminNewPassword('');
-                      setAdminConfirmPassword('');
-                    } else {
-                      showNotice('Password update failed. Use at least 8 characters and try again.');
-                    }
-                  }}
-                  className="px-5 py-2.5 bg-[#f37021] hover:bg-[#ff7e33] text-white rounded-lg text-xs sm:text-sm font-semibold cursor-pointer shadow-md transition-all"
-                >
-                  Update Admin Password
-                </button>
-              </div>
-              </div>
-            </details>
-
-            {/* SUPABASE POSTGRESQL CARD */}
-            <details className="p-5 sm:p-6 bg-[#12131a] border border-white/10 rounded-xl group">
+            {/* FIREBASE FIRESTORE & MIGRATION CARD */}
+            <details open className="p-5 sm:p-6 bg-[#12131a] border border-white/10 rounded-xl group">
               <summary className="flex cursor-pointer list-none items-center justify-between gap-3">
                 <div>
                   <div className="flex flex-wrap items-center gap-2.5">
-                    <h3 className="text-base font-bold text-white">Cloud database</h3>
+                    <h3 className="text-base font-bold text-white">Firebase Cloud Firestore</h3>
                     <span
                       className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${
-                        isSupabaseConnected
+                        isFirebaseConnected
                           ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
                           : 'bg-amber-500/15 text-amber-400 border-amber-500/30'
                       }`}
                     >
-                      {isSupabaseConnected ? 'Connected to Cloud DB' : 'Offline / Local Cache'}
+                      {isFirebaseConnected ? 'Connected to Firestore' : 'Offline / Local Cache'}
+                    </span>
+                    <span
+                      className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${
+                        isMigratedToFirebase
+                          ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                          : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                      }`}
+                    >
+                      {isMigratedToFirebase ? 'Migrated & Synced' : 'Pending Initial Sync'}
                     </span>
                   </div>
-                  <p className="text-zinc-400 text-xs mt-0.5">Supabase connection and portfolio sync</p>
+                  <p className="text-zinc-400 text-xs mt-0.5">
+                    Cloud Firestore database and migrated Supabase portfolio snapshot
+                  </p>
                 </div>
                 <ChevronRight size={16} className="shrink-0 text-zinc-500 transition-transform group-open:rotate-90" />
               </summary>
               <div className="pt-5 space-y-5">
-              <div className="flex justify-end">
-                <button
-                  type="button"
-                  onClick={() => setShowSqlModal(true)}
-                  className="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/15 text-zinc-200 text-xs font-medium flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
-                >
-                  <Command size={14} className="text-[#f37021]" />
-                  <span>View SQL Script</span>
-                </button>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs uppercase text-zinc-400 mb-1.5 font-semibold">
-                    Supabase Project URL
-                  </label>
-                  <BufferedTextInput
-                    type="text"
-                    value={supabaseUrlInput}
-                    onCommit={setSupabaseUrlInput}
-                    placeholder="https://your-project.supabase.co"
-                    className="w-full px-3 py-2.5 rounded-lg bg-[#0d0e14] border border-white/10 text-white font-mono text-xs sm:text-sm outline-none focus:border-[#f37021]"
-                  />
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="p-3.5 rounded-lg bg-[#0d0e14] border border-white/10">
+                    <div className="text-[11px] uppercase text-zinc-500 font-semibold">Firebase Project ID</div>
+                    <div className="text-xs sm:text-sm font-mono text-white mt-1 break-all">{firebaseProjectId}</div>
+                  </div>
+                  <div className="p-3.5 rounded-lg bg-[#0d0e14] border border-white/10">
+                    <div className="text-[11px] uppercase text-zinc-500 font-semibold">Firestore Database ID</div>
+                    <div className="text-xs sm:text-sm font-mono text-white mt-1 break-all">{firebaseDatabaseId}</div>
+                  </div>
                 </div>
-                <div>
-                  <label className="block text-xs uppercase text-zinc-400 mb-1.5 font-semibold">
-                    Supabase Anon Key
-                  </label>
-                  <BufferedTextInput
-                    type="password"
-                    value={supabaseKeyInput}
-                    onCommit={setSupabaseKeyInput}
-                    placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6..."
-                    className="w-full px-3 py-2.5 rounded-lg bg-[#0d0e14] border border-white/10 text-white font-mono text-xs sm:text-sm outline-none focus:border-[#f37021]"
-                  />
-                </div>
-              </div>
 
-              <div className="flex flex-wrap gap-3 pt-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const ok = updateSupabaseConfig(supabaseUrlInput, supabaseKeyInput);
-                    if (ok) {
-                      showNotice(
-                        supabaseUrlInput.trim()
-                          ? 'Supabase configuration saved!'
-                          : 'Cleared Supabase configuration.'
-                      );
-                    }
-                  }}
-                  className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs sm:text-sm font-semibold cursor-pointer shadow-md transition-all"
-                >
-                  Save &amp; Connect Supabase
-                </button>
-                <button
-                  type="button"
-                  disabled={syncingSupabase || !supabaseUrlInput.trim()}
-                  onClick={async () => {
-                    setSyncingSupabase(true);
-                    showNotice('Saving the complete portfolio to Supabase...');
-                    const result = await syncAllProjectsToSupabase();
-                    setSyncingSupabase(false);
-                    showNotice(result.message);
-                  }}
-                  className="px-4 py-2.5 bg-[#181923] hover:bg-[#202230] border border-white/15 text-white rounded-lg text-xs sm:text-sm font-medium cursor-pointer disabled:opacity-50 transition-all flex items-center gap-1.5"
-                >
-                  <RefreshCw size={14} className={syncingSupabase ? 'animate-spin' : ''} />
-                  <span>{syncingSupabase ? 'Syncing...' : 'Save Full Portfolio to Supabase'}</span>
-                </button>
-              </div>
+                <div className="flex flex-wrap gap-3 pt-1">
+                  <button
+                    type="button"
+                    disabled={syncingFirebase || !isAdmin}
+                    onClick={async () => {
+                      setSyncingFirebase(true);
+                      showNotice('Saving the complete portfolio to Firebase Firestore...');
+                      const result = await syncAllToFirebase({ markMigrated: true });
+                      setSyncingFirebase(false);
+                      showNotice(result.message);
+                    }}
+                    className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs sm:text-sm font-semibold cursor-pointer disabled:opacity-50 shadow-md transition-all flex items-center gap-1.5"
+                  >
+                    <RefreshCw size={14} className={syncingFirebase ? 'animate-spin' : ''} />
+                    <span>{syncingFirebase ? 'Syncing…' : 'Save Full Portfolio to Firestore'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={seedingSnapshot || !isAdmin}
+                    onClick={async () => {
+                      setSeedingSnapshot(true);
+                      showNotice('Restoring & syncing migrated Supabase snapshot to Firestore...');
+                      const result = await seedMigratedDataToFirebase();
+                      setSeedingSnapshot(false);
+                      showNotice(result.message);
+                    }}
+                    className="px-4 py-2.5 bg-[#181923] hover:bg-[#202230] border border-white/15 text-white rounded-lg text-xs sm:text-sm font-medium cursor-pointer disabled:opacity-50 transition-all flex items-center gap-1.5"
+                  >
+                    <ShieldCheck size={14} className="text-[#f37021]" />
+                    <span>{seedingSnapshot ? 'Seeding…' : 'Sync Migrated Snapshot to Firestore'}</span>
+                  </button>
+                </div>
               </div>
             </details>
-
-            {/* SQL SCHEMA MODAL */}
-            {showSqlModal && (
-              <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
-                <div className="bg-[#12131a] border border-white/15 rounded-xl w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden shadow-2xl">
-                  <div className="p-4 border-b border-white/10 flex justify-between items-center">
-                    <div className="flex items-center gap-2">
-                      <Command size={16} className="text-[#f37021]" />
-                      <h3 className="font-bold text-white text-sm sm:text-base">Supabase PostgreSQL Schema</h3>
-                    </div>
-                    <button onClick={() => setShowSqlModal(false)} className="text-zinc-400 hover:text-white p-1">
-                      <X size={18} />
-                    </button>
-                  </div>
-                  <div className="flex-1 p-4 overflow-y-auto">
-                    <pre className="p-3 bg-[#090a0d] border border-white/10 text-emerald-400 font-mono text-xs overflow-x-auto whitespace-pre-wrap rounded-lg">
-                      {SUPABASE_SQL_SCHEMA}
-                    </pre>
-                  </div>
-                  <div className="p-4 border-t border-white/10 flex justify-end gap-2.5">
-                    <button
-                      onClick={() => {
-                        navigator.clipboard.writeText(SUPABASE_SQL_SCHEMA);
-                        setCopiedSql(true);
-                        setTimeout(() => setCopiedSql(false), 2000);
-                      }}
-                      className="px-4 py-2 bg-[#f37021] hover:bg-[#ff7e33] text-white rounded-lg text-xs font-semibold cursor-pointer flex items-center gap-1.5"
-                    >
-                      {copiedSql ? <Check size={14} /> : <Copy size={14} />}
-                      <span>{copiedSql ? 'Copied to Clipboard' : 'Copy SQL Script'}</span>
-                    </button>
-                    <button
-                      onClick={() => setShowSqlModal(false)}
-                      className="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded-lg text-xs font-medium cursor-pointer"
-                    >
-                      Close
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
           </div>
         )}
 
@@ -2298,7 +2084,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                               const files = Array.from(input.files || []);
                               if (!files.length) return;
                               if (!isAdmin) {
-                                showNotice('Sign in to Supabase Auth before uploading certificates.');
+                                showNotice('Sign in with Google Admin before uploading certificates.');
                                 input.value = '';
                                 return;
                               }
@@ -2313,7 +2099,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                                     if (!(file.type === 'application/pdf' || file.type.startsWith('image/'))) {
                                       throw new Error('choose an image or PDF');
                                     }
-                                    const result = await uploadMediaToSupabase(file);
+                                    const result = await uploadMediaToFirebase(file);
                                     if (!result.url) {
                                       throw new Error(result.error || 'upload failed');
                                     }
@@ -2692,7 +2478,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
             <div>
               <h2 className="text-xl sm:text-2xl font-bold text-white">Media Asset Library</h2>
               <p className="text-zinc-400 text-xs sm:text-sm mt-1">
-                  Upload images and videos to Supabase Storage, then choose them in projects and case studies. Deleting an asset removes it permanently from Supabase Storage and unlinks any references immediately.
+                  Upload images and videos to Firebase, then choose them in projects and case studies. Deleting an asset removes it permanently from Firebase Storage and unlinks any references immediately.
               </p>
             </div>
 
@@ -2700,7 +2486,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
             <div className="p-5 sm:p-6 bg-[#12131a] border border-white/10 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div>
                 <h3 className="text-sm font-semibold text-white">Upload images or videos</h3>
-                <p className="text-xs text-zinc-400 mt-1">JPG, PNG, WebP, GIF, AVIF, MP4, or WebM · up to 50 MB each · stored in Supabase</p>
+                <p className="text-xs text-zinc-400 mt-1">JPG, PNG, WebP, GIF, AVIF, MP4, or WebM · up to 50 MB each · stored in Firebase</p>
               </div>
               <input
                 ref={mediaFileInputRef}
@@ -2713,7 +2499,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                   event.currentTarget.value = '';
                   if (!files.length) return;
                   if (!isAdmin) {
-                    showNotice('Sign in to Supabase Auth before uploading media.');
+                    showNotice('Sign in with Google Admin before uploading media.');
                     return;
                   }
 
@@ -2724,7 +2510,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                     files.map(async (file) => {
                       const isThumbnail = isThumbnailLabelOrName(file.name);
                       const { file: optimizedFile, dataUrl } = await compressAndOptimizeImage(file, { isThumbnail });
-                      const result = await uploadMediaToSupabase(optimizedFile);
+                      const result = await uploadMediaToFirebase(optimizedFile);
                       const displayName = file.name.replace(/\.[^.]+$/, '') || file.name;
                       if (result.url) {
                         return { displayName, url: result.url, mimeType: optimizedFile.type, size: optimizedFile.size };
@@ -2747,7 +2533,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                   });
                   setUploadingMedia(false);
                   if (uploaded && !failures.length) {
-                    showNotice(`Uploaded ${uploaded} ${uploaded === 1 ? 'file' : 'files'} to Supabase.`);
+                    showNotice(`Uploaded ${uploaded} ${uploaded === 1 ? 'file' : 'files'} to Firebase.`);
                   } else if (uploaded) {
                     showNotice(`Uploaded ${uploaded}; failed: ${failures.join(' · ')}`);
                   } else {
@@ -2762,7 +2548,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                 className="shrink-0 px-4 py-2.5 bg-[#f37021] hover:bg-[#ff7e33] text-white rounded-lg text-xs sm:text-sm font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
               >
                 <Upload size={15} />
-                <span>{uploadingMedia ? 'Uploading to Supabase…' : 'Choose files'}</span>
+                <span>{uploadingMedia ? 'Uploading to Firebase…' : 'Choose files'}</span>
               </button>
             </div>
 
@@ -2869,7 +2655,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                               : '';
                           setConfirmDialog({
                             title: 'Permanently Delete Media Asset',
-                            message: `Permanently delete "${item.name}" from Supabase Storage and your Media Library? This cannot be undone.${usageWarning}`,
+                            message: `Permanently delete "${item.name}" from Firebase Storage and your Media Library? This cannot be undone.${usageWarning}`,
                             confirmLabel: 'Delete Permanently',
                             onConfirm: async () => {
                               const res = await deleteMedia(item.id);
@@ -3037,8 +2823,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                         confirmLabel: 'Clear Logs',
                         onConfirm: async () => {
                           clearLocalVisitorLogs();
-                          if (isSupabaseConnected && !visitorNeedsSetup) {
-                            const res = await clearVisitorLogsInSupabase();
+                          if (isFirebaseConnected) {
+                            const res = await clearVisitorLogsInFirestore();
                             if (!res.success && res.error) {
                               showNotice(`Local logs cleared; cloud delete failed: ${res.error}`);
                               setConfirmDialog(null);
@@ -3060,28 +2846,6 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                 )}
               </div>
             </div>
-
-            {(visitorNeedsSetup || visitorNeedsUpgrade) && (
-              <div className="p-4 bg-amber-500/10 border border-amber-500/30 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="text-xs text-amber-200 leading-relaxed">
-                  <strong className="text-amber-300 block mb-0.5">
-                    {visitorNeedsSetup
-                      ? 'Supabase visitor_logs table not created yet'
-                      : 'Supabase visitor_logs schema needs page & activity columns'}
-                  </strong>
-                  {visitorNeedsSetup
-                    ? 'Showing sessions recorded in this browser’s local storage. Run the visitor logs SQL setup in Supabase to store visits and activities across all visitors.'
-                    : 'Run the updated visitor logs SQL script in Supabase so multi-page journeys and website activity timelines sync across all devices.'}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setShowVisitorSqlModal(true)}
-                  className="shrink-0 px-3.5 py-2 bg-[#f37021] hover:bg-[#ff7e33] text-white rounded-lg text-xs font-semibold cursor-pointer"
-                >
-                  View SQL Setup
-                </button>
-              </div>
-            )}
 
             {visitorLoadError && (
               <div className="p-3.5 bg-red-500/10 border border-red-500/30 rounded-xl text-xs text-red-300">
@@ -3367,51 +3131,6 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                 </div>
               )}
             </div>
-
-            {showVisitorSqlModal && (
-              <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
-                <div className="bg-[#12131a] border border-white/15 rounded-xl w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden shadow-2xl">
-                  <div className="p-4 border-b border-white/10 flex justify-between items-center">
-                    <div className="flex items-center gap-2">
-                      <Command size={16} className="text-[#f37021]" />
-                      <h3 className="font-bold text-white text-sm sm:text-base">Supabase visitor_logs SQL Setup</h3>
-                    </div>
-                    <button onClick={() => setShowVisitorSqlModal(false)} className="text-zinc-400 hover:text-white p-1">
-                      <X size={18} />
-                    </button>
-                  </div>
-                  <div className="flex-1 p-4 overflow-y-auto space-y-3">
-                    <p className="text-xs text-zinc-400">
-                      Run this in your Supabase SQL Editor so public visits are stored in PostgreSQL and only readable by your authenticated admin account.
-                    </p>
-                    <pre className="p-3 bg-[#090a0d] border border-white/10 text-emerald-400 font-mono text-xs overflow-x-auto whitespace-pre-wrap rounded-lg">
-                      {VISITOR_LOGS_SQL_SCHEMA}
-                    </pre>
-                  </div>
-                  <div className="p-4 border-t border-white/10 flex justify-end gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        navigator.clipboard?.writeText(VISITOR_LOGS_SQL_SCHEMA);
-                        setCopiedVisitorSql(true);
-                        setTimeout(() => setCopiedVisitorSql(false), 2000);
-                      }}
-                      className="px-4 py-2 bg-[#f37021] hover:bg-[#ff7e33] text-white rounded-lg text-xs font-semibold cursor-pointer flex items-center gap-1.5"
-                    >
-                      {copiedVisitorSql ? <Check size={14} /> : <Copy size={14} />}
-                      <span>{copiedVisitorSql ? 'Copied to Clipboard' : 'Copy SQL Script'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setShowVisitorSqlModal(false)}
-                      className="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded-lg text-xs font-medium cursor-pointer"
-                    >
-                      Close
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
           </div>
         )}
       </main>

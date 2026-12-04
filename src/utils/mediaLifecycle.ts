@@ -1,16 +1,16 @@
 import { Project, SiteSettings, ExperienceItem } from '../types';
-import { extractStoragePathFromUrl } from './supabaseService';
+import { extractFirebaseStoragePathFromUrl } from './firebaseService';
 
 /**
  * Returns true if the URL represents an uploaded asset managed by the portfolio
- * (either stored in Supabase Storage or uploaded as an inline data URI fallback).
+ * (either stored in Firebase Storage or uploaded as an inline data URI fallback).
  * Built-in static `/assets/...` files and external placeholder links are NOT auto-deleted on replacement.
  */
 export function isManagedUploadUrl(url?: string | null): boolean {
   if (!url || typeof url !== 'string') return false;
   const trimmed = url.trim();
   if (!trimmed) return false;
-  if (extractStoragePathFromUrl(trimmed) !== null) return true;
+  if (extractFirebaseStoragePathFromUrl(trimmed) !== null) return true;
   if (trimmed.startsWith('data:')) return true;
   return false;
 }

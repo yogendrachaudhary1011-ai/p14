@@ -1,0 +1,214 @@
+{
+  "entities": {
+    "SiteSettings": {
+      "title": "SiteSettings",
+      "description": "Public portfolio identity, bio, layout configuration, media references, and SEO metadata.",
+      "type": "object",
+      "properties": {
+        "siteTitle": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "brandName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "brandRole": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 60 },
+        "location": { "type": "string", "maxLength": 120 },
+        "aboutIntro": { "type": "string", "maxLength": 4000 },
+        "aboutDetails": { "type": "string", "maxLength": 4000 },
+        "siteCopy": { "type": "object" },
+        "homeSections": { "type": "object" },
+        "homeSectionOrder": { "type": "array" },
+        "aboutSections": { "type": "object" },
+        "aboutSectionOrder": { "type": "array" },
+        "profileImage": { "type": "string", "maxLength": 200000 },
+        "aboutVideo": { "type": "string", "maxLength": 200000 },
+        "behanceUrl": { "type": "string", "maxLength": 500 },
+        "linkedinUrl": { "type": "string", "maxLength": 500 },
+        "availabilityText": { "type": "string", "maxLength": 400 },
+        "availabilityStatus": { "type": "string", "maxLength": 80 },
+        "footerText": { "type": "string", "maxLength": 200 },
+        "footerSubtitle": { "type": "string", "maxLength": 200 },
+        "resumeUrl": { "type": "string", "maxLength": 500000 },
+        "seo": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["siteTitle", "brandName", "brandRole", "updatedAt"]
+    },
+    "Project": {
+      "title": "Project",
+      "description": "Portfolio case study with structured sections, deliverables, theme settings, and publication status.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]+$", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "slug": { "type": "string", "pattern": "^[a-zA-Z0-9_-]+$", "minLength": 1, "maxLength": 128 },
+        "shortSummary": { "type": "string", "maxLength": 2000 },
+        "introduction": { "type": "string", "maxLength": 5000 },
+        "heroSubtitle": { "type": "string", "maxLength": 2000 },
+        "summary": { "type": "string", "maxLength": 5000 },
+        "heroImage": { "type": "object" },
+        "coverImage": { "type": "string", "maxLength": 200000 },
+        "coverClass": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "enum": ["product", "archive"] },
+        "categoryLabel": { "type": "string", "maxLength": 120 },
+        "mediaNote": { "type": "string", "maxLength": 500 },
+        "year": { "type": "string", "maxLength": 32 },
+        "order": { "type": "number" },
+        "displayOrder": { "type": "number" },
+        "status": { "type": "string", "enum": ["published", "draft"] },
+        "featured": { "type": "boolean" },
+        "route": { "type": "string", "maxLength": 200 },
+        "role": { "type": "string", "maxLength": 200 },
+        "duration": { "type": "string", "maxLength": 120 },
+        "deliverables": { "type": "array" },
+        "deliverableGroups": { "type": "array" },
+        "figmaUrl": { "type": "string", "maxLength": 1000 },
+        "figmaButtonText": { "type": "string", "maxLength": 120 },
+        "showFigmaButton": { "type": "boolean" },
+        "externalProjectUrl": { "type": "string", "maxLength": 1000 },
+        "showExternalProjectButton": { "type": "boolean" },
+        "sections": { "type": "array" },
+        "theme": { "type": "object" },
+        "seo": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "slug", "category", "status", "order", "route", "updatedAt"]
+    },
+    "Experience": {
+      "title": "Experience",
+      "description": "Career role, company timeline, tags, and attached credentials.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]+$", "minLength": 1, "maxLength": 128 },
+        "role": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "company": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "dates": { "type": "string", "maxLength": 120 },
+        "duration": { "type": "string", "maxLength": 120 },
+        "current": { "type": "boolean" },
+        "headline": { "type": "string", "maxLength": 1000 },
+        "description": { "type": "string", "maxLength": 4000 },
+        "tags": { "type": "array" },
+        "certificates": { "type": "array" },
+        "order": { "type": "number" },
+        "visible": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "role", "company", "order", "visible", "updatedAt"]
+    },
+    "Education": {
+      "title": "Education",
+      "description": "Academic degree or program entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]+$", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "institution": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "location": { "type": "string", "maxLength": 200 },
+        "dates": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "maxLength": 80 },
+        "program": { "type": "string", "maxLength": 80 },
+        "year": { "type": "string", "maxLength": 40 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "tags": { "type": "array" },
+        "order": { "type": "number" },
+        "visible": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "institution", "order", "visible", "updatedAt"]
+    },
+    "MediaAsset": {
+      "title": "MediaAsset",
+      "description": "Admin media library asset record referencing an image, video, or PDF URL.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]+$", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "url": { "type": "string", "minLength": 1, "maxLength": 700000 },
+        "mimeType": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "size": { "type": "number" },
+        "uploadedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "url", "mimeType", "size", "uploadedAt"]
+    },
+    "VisitorLog": {
+      "title": "VisitorLog",
+      "description": "Privacy-scoped visitor session analytics and interaction timeline (readable only by authenticated admins).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]+$", "minLength": 1, "maxLength": 128 },
+        "sessionId": { "type": "string", "pattern": "^[a-zA-Z0-9_-]+$", "minLength": 1, "maxLength": 128 },
+        "ipAddress": { "type": "string", "maxLength": 100 },
+        "browserName": { "type": "string", "maxLength": 120 },
+        "osName": { "type": "string", "maxLength": 120 },
+        "deviceType": { "type": "string", "maxLength": 60 },
+        "pagePath": { "type": "string", "maxLength": 300 },
+        "pagesVisited": { "type": "array" },
+        "activities": { "type": "array" },
+        "timezone": { "type": "string", "maxLength": 120 },
+        "referrer": { "type": "string", "maxLength": 500 },
+        "visitedAt": { "type": "string", "format": "date-time" },
+        "lastActiveAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "sessionId", "pagePath", "pagesVisited", "activities", "visitedAt", "lastActiveAt"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized portfolio administrator record keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "pattern": "^[a-zA-Z0-9_-]+$", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 200 },
+        "role": { "type": "string", "enum": ["admin"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "role", "createdAt"]
+    },
+    "PortfolioMeta": {
+      "title": "PortfolioMeta",
+      "description": "Metadata tracking Supabase-to-Firebase migration status and document counts.",
+      "type": "object",
+      "properties": {
+        "source": { "type": "string", "maxLength": 120 },
+        "migratedAt": { "type": "string", "format": "date-time" },
+        "projectCount": { "type": "number" },
+        "experienceCount": { "type": "number" },
+        "educationCount": { "type": "number" },
+        "mediaCount": { "type": "number" }
+      },
+      "required": ["source", "migratedAt"]
+    }
+  },
+  "firestore": {
+    "/siteSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/SiteSettings" },
+      "description": "Stores the primary portfolio site settings document at siteSettings/primary."
+    },
+    "/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/Project" },
+      "description": "Stores individual portfolio case study documents; public visitors may only read published projects."
+    },
+    "/experience/{experienceId}": {
+      "schema": { "$ref": "#/entities/Experience" },
+      "description": "Stores work experience timeline entries; public visitors may only read visible entries."
+    },
+    "/education/{educationId}": {
+      "schema": { "$ref": "#/entities/Education" },
+      "description": "Stores education timeline entries; public visitors may only read visible entries."
+    },
+    "/media/{mediaId}": {
+      "schema": { "$ref": "#/entities/MediaAsset" },
+      "description": "Admin-only media library catalog."
+    },
+    "/visitorLogs/{sessionId}": {
+      "schema": { "$ref": "#/entities/VisitorLog" },
+      "description": "Visitor session logs; public sessions may append their own session metrics, only admins may read or delete."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Authorized administrator UIDs for RBAC verification."
+    },
+    "/portfolioMeta/{metaId}": {
+      "schema": { "$ref": "#/entities/PortfolioMeta" },
+      "description": "Tracks Supabase-to-Firebase migration completion and counts."
+    }
+  }
+}

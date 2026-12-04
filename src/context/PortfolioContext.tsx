@@ -1,21 +1,38 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
-import { SiteSettings, Project, ExperienceItem, EducationItem, MediaAsset, AboutCertificate } from '../types';
-import { initialSiteSettings, initialProjects, initialExperience, initialEducation } from '../data/initialData';
+import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
+import { doc, getDoc } from 'firebase/firestore';
+import {
+  SiteSettings,
+  Project,
+  ExperienceItem,
+  EducationItem,
+  MediaAsset,
+  AboutCertificate
+} from '../types';
+import {
+  initialSiteSettings,
+  initialProjects,
+  initialExperience,
+  initialEducation,
+  initialMediaAssets
+} from '../data/initialData';
 import { normalizeProjectSections } from '../utils/caseStudyUtils';
 import { safeStorage } from '../utils/storage';
 import {
-  getSavedCredentials,
-  saveSupabaseCredentials,
-  isSupabaseConfigured,
-  getSupabase
-} from '../supabase';
+  auth,
+  db,
+  FIREBASE_DATABASE_ID,
+  FIREBASE_PROJECT_ID,
+  googleProvider,
+  isBootstrappedAdminUser
+} from '../firebase';
 import {
-  fetchPortfolioSnapshot,
-  savePortfolioSnapshot,
-  subscribeToPortfolioSnapshot,
-  deleteMediaFromSupabase,
-  PortfolioSnapshot
-} from '../utils/supabaseService';
+  deleteMediaFromFirebase,
+  fetchPortfolioFromFirestore,
+  PortfolioSnapshot,
+  saveFullPortfolioToFirestore,
+  subscribeToPortfolioFirestore
+} from '../utils/firebaseService';
 import {
   collectPortfolioMediaUrls,
   collectProjectMediaUrls,
@@ -33,19 +50,25 @@ interface PortfolioContextType {
   media: MediaAsset[];
   isAdmin: boolean;
   adminUser: string | null;
-  isSupabaseConnected: boolean;
+  authReady: boolean;
+  isFirebaseConnected: boolean;
+  isMigratedToFirebase: boolean;
+  firebaseProjectId: string;
+  firebaseDatabaseId: string;
   cloudSaveStatus: 'idle' | 'unsaved' | 'saving' | 'saved' | 'error';
   cloudSaveError: string | null;
-  supabaseConfig: { url: string; key: string };
-  updateSupabaseConfig: (url: string, key: string) => boolean;
-  syncAllProjectsToSupabase: () => Promise<{ success: boolean; count: number; message: string }>;
+  syncAllToFirebase: (options?: { markMigrated?: boolean }) => Promise<{
+    success: boolean;
+    count: number;
+    message: string;
+  }>;
+  seedMigratedDataToFirebase: () => Promise<{ success: boolean; message: string }>;
   saveProjectsNow: (
     nextProjects: Project[],
     extraRemovedUrls?: string[]
   ) => Promise<{ success: boolean; deletedMediaCount?: number; error?: string }>;
-  login: (u: string, p: string) => Promise<boolean>;
+  loginWithGoogle: () => Promise<{ success: boolean; error?: string }>;
   logout: () => Promise<void>;
-  changeAdminPassword: (newPass: string) => Promise<boolean>;
   updateSettings: (newSettings: Partial<SiteSettings>) => void;
   replaceSettingMedia: (
     field: SettingMediaField,
@@ -54,11 +77,19 @@ interface PortfolioContextType {
   ) => Promise<{ success: boolean; deletedPrevious: boolean; error?: string }>;
   addProject: (project: Partial<Project>) => Project;
   updateProject: (id: string, updates: Partial<Project>) => void;
-  deleteProject: (id: string) => Promise<{ success: boolean; deletedMediaCount: number; error?: string }>;
+  deleteProject: (id: string) => Promise<{
+    success: boolean;
+    deletedMediaCount: number;
+    error?: string;
+  }>;
   duplicateProject: (id: string) => Project | null;
   reorderProjects: (orderedIds: string[]) => void;
   toggleProjectStatus: (id: string) => void;
-  deleteAllProjects: () => Promise<{ success: boolean; deletedMediaCount: number; error?: string }>;
+  deleteAllProjects: () => Promise<{
+    success: boolean;
+    deletedMediaCount: number;
+    error?: string;
+  }>;
   addExperience: (item: Omit<ExperienceItem, 'id'>) => void;
   updateExperience: (id: string, updates: Partial<ExperienceItem>) => void;
   updateExperienceCertificates: (
@@ -66,25 +97,32 @@ interface PortfolioContextType {
     nextCertificates: AboutCertificate[],
     newlyAddedAssets?: MediaAsset[]
   ) => Promise<{ success: boolean; deletedMediaCount: number; error?: string }>;
-  deleteExperience: (id: string) => Promise<{ success: boolean; deletedMediaCount: number; error?: string }>;
+  deleteExperience: (id: string) => Promise<{
+    success: boolean;
+    deletedMediaCount: number;
+    error?: string;
+  }>;
   addEducation: (item: Omit<EducationItem, 'id'>) => void;
   updateEducation: (id: string, updates: Partial<EducationItem>) => void;
   deleteEducation: (id: string) => void;
   addMedia: (name: string, url: string, mimeType: string, size: number) => MediaAsset;
-  saveResumeUpload: (url: string, name: string, size: number) => Promise<{ success: boolean; deletedPrevious?: boolean; error?: string }>;
+  saveResumeUpload: (
+    url: string,
+    name: string,
+    size: number
+  ) => Promise<{ success: boolean; deletedPrevious?: boolean; error?: string }>;
   deleteMedia: (id: string) => Promise<{ success: boolean; deletedUrl?: string; error?: string }>;
   discardMediaUrls: (urls: string[]) => Promise<{ deletedCount: number; error?: string }>;
   resetToDefaults: () => void;
 }
 
 const STORAGE_KEYS = {
-  SETTINGS: 'yc_portfolio_settings_v6',
-  PROJECTS: 'yc_portfolio_projects_v7',
-  EXPERIENCE: 'yc_portfolio_experience_v2',
-  EDUCATION: 'yc_portfolio_education',
-  MEDIA: 'yc_portfolio_media_v2',
-  AUTH: 'yc_portfolio_admin_auth',
-  CLOUD_UPDATED_AT: 'yc_portfolio_cloud_updated_at_v1'
+  SETTINGS: 'yc_portfolio_settings_v7',
+  PROJECTS: 'yc_portfolio_projects_v8',
+  EXPERIENCE: 'yc_portfolio_experience_v3',
+  EDUCATION: 'yc_portfolio_education_v2',
+  MEDIA: 'yc_portfolio_media_v3',
+  AUTH: 'yc_portfolio_admin_auth'
 };
 
 const sanitizeLegacyMediaUrls = <T,>(input: T): T => {
@@ -94,6 +132,10 @@ const sanitizeLegacyMediaUrls = <T,>(input: T): T => {
       .replace(/Design System Component Spec\s*#?\d*/gi, '')
       .replace(/Component Spec/gi, '')
       .replace(/og-rizka-portfolio\.jpg/g, 'og-portfolio.jpg')
+      .replace(
+        /https:\/\/ubxglngpsqyrplzxyciw\.supabase\.co\/storage\/v1\/object\/public\/portfolio-media\/uploads\//g,
+        '/assets/migrated/'
+      )
       .replace(/\/assets\/media\/home-media-04-f775f2921176\.webp/g, '/assets/media/somtu-cover.webp')
       .replace(/\/assets\/media\/home-media-02-c6ea6ce61d01\.webp/g, '/assets/media/somtu-design-system.webp')
       .replace(/\/assets\/media\/home-media-03-d6c887bed8af\.webp/g, '/assets/media/somtu-mobile-screens.webp')
@@ -114,25 +156,33 @@ const mergeSiteSettings = (saved: Partial<SiteSettings> | undefined): SiteSettin
   ...(saved || {}),
   siteCopy: { ...initialSiteSettings.siteCopy, ...(saved?.siteCopy || {}) },
   homeSections: { ...initialSiteSettings.homeSections, ...(saved?.homeSections || {}) },
-  homeSectionOrder: Array.isArray(saved?.homeSectionOrder) ? saved.homeSectionOrder : initialSiteSettings.homeSectionOrder,
+  homeSectionOrder: Array.isArray(saved?.homeSectionOrder)
+    ? saved.homeSectionOrder
+    : initialSiteSettings.homeSectionOrder,
   aboutSections: { ...initialSiteSettings.aboutSections, ...(saved?.aboutSections || {}) },
-  aboutSectionOrder: Array.isArray(saved?.aboutSectionOrder) ? saved.aboutSectionOrder : initialSiteSettings.aboutSectionOrder,
+  aboutSectionOrder: Array.isArray(saved?.aboutSectionOrder)
+    ? saved.aboutSectionOrder
+    : initialSiteSettings.aboutSectionOrder,
   seo: { ...initialSiteSettings.seo, ...(saved?.seo || {}) }
 });
+
+async function checkIsAdminUser(user: User | null): Promise<boolean> {
+  if (!user) return false;
+  if (isBootstrappedAdminUser(user)) return true;
+  try {
+    const adminDoc = await getDoc(doc(db, 'admins', user.uid));
+    return adminDoc.exists();
+  } catch {
+    return false;
+  }
+}
 
 export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [settings, setSettings] = useState<SiteSettings>(() => {
     try {
       const stored = safeStorage.getItem(STORAGE_KEYS.SETTINGS);
       if (stored) {
-        const parsed = JSON.parse(stored);
-        if (!parsed.behanceUrl || parsed.behanceUrl === 'https://www.behance.net/yogendrach') {
-          parsed.behanceUrl = 'https://www.behance.net/yogendrachaudhary1';
-        }
-        if (!parsed.linkedinUrl || parsed.linkedinUrl.includes('linkedin.com/in/yogendrach')) {
-          parsed.linkedinUrl = 'https://www.linkedin.com/in/yogendrach';
-        }
-        return mergeSiteSettings(parsed);
+        return mergeSiteSettings(sanitizeLegacyMediaUrls(JSON.parse(stored)));
       }
       return initialSiteSettings;
     } catch {
@@ -142,11 +192,6 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const [projects, setProjects] = useState<Project[]>(() => {
     try {
-      // Clear legacy storage versions to prevent deleted projects or old templates from persisting in local browser cache
-      safeStorage.removeItem('yc_portfolio_projects_v6');
-      safeStorage.removeItem('yc_portfolio_projects_v5');
-      safeStorage.removeItem('yc_portfolio_projects_v4');
-      safeStorage.removeItem('yc_portfolio_projects_v3');
       const stored = safeStorage.getItem(STORAGE_KEYS.PROJECTS);
       if (stored) {
         const parsed = JSON.parse(stored);
@@ -163,7 +208,13 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [experience, setExperience] = useState<ExperienceItem[]>(() => {
     try {
       const stored = safeStorage.getItem(STORAGE_KEYS.EXPERIENCE);
-      return stored ? JSON.parse(stored) : initialExperience;
+      if (stored) {
+        const parsed = JSON.parse(stored);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return sanitizeLegacyMediaUrls(parsed);
+        }
+      }
+      return initialExperience;
     } catch {
       return initialExperience;
     }
@@ -174,10 +225,8 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const stored = safeStorage.getItem(STORAGE_KEYS.EDUCATION);
       if (stored) {
         const parsed = JSON.parse(stored);
-        if (Array.isArray(parsed)) {
-          const cleaned = parsed.filter(e => e.id !== 'edu-2');
-          safeStorage.setItem(STORAGE_KEYS.EDUCATION, JSON.stringify(cleaned));
-          return cleaned;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return sanitizeLegacyMediaUrls(parsed);
         }
       }
       return initialEducation;
@@ -189,88 +238,52 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [media, setMedia] = useState<MediaAsset[]>(() => {
     try {
       const stored = safeStorage.getItem(STORAGE_KEYS.MEDIA);
-      return stored ? sanitizeLegacyMediaUrls(JSON.parse(stored)) : [
-        {
-          id: 'media-01',
-          name: 'Hero ID portrait',
-          url: '/assets/media/hero-id-portrait.jpeg',
-          mimeType: 'image/jpeg',
-          size: 704000,
-          uploadedAt: new Date().toISOString()
-        },
-        {
-          id: 'media-02',
-          name: 'SOMTU Case Cover',
-          url: '/assets/media/somtu-cover.webp',
-          mimeType: 'image/webp',
-          size: 75800,
-          uploadedAt: new Date().toISOString()
-        },
-        {
-          id: 'media-03',
-          name: 'SOMTU Design System',
-          url: '/assets/media/somtu-design-system.webp',
-          mimeType: 'image/webp',
-          size: 52400,
-          uploadedAt: new Date().toISOString()
-        },
-        {
-          id: 'media-04',
-          name: 'The Vedic Sewa Cover',
-          url: '/assets/media/vedic-sewa-cover.png',
-          mimeType: 'image/png',
-          size: 118800,
-          uploadedAt: new Date().toISOString()
+      if (stored) {
+        const parsed = JSON.parse(stored);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return sanitizeLegacyMediaUrls(parsed);
         }
-      ];
+      }
+      return initialMediaAssets;
     } catch {
-      return [];
+      return initialMediaAssets;
     }
   });
 
-  const [isAdmin, setIsAdmin] = useState<boolean>(() => {
-    try {
-      return safeStorage.getItem(STORAGE_KEYS.AUTH) === 'true';
-    } catch {
-      return false;
-    }
-  });
-
-  const [adminUser, setAdminUser] = useState<string | null>(() => {
-    try {
-      return safeStorage.getItem(STORAGE_KEYS.AUTH) === 'true'
-        ? (safeStorage.getItem('yc_portfolio_admin_user') || 'admin@yogendrachaudhary.com')
-        : null;
-    } catch {
-      return null;
-    }
-  });
-
-  const [supabaseConfig, setSupabaseConfigState] = useState<{ url: string; key: string }>(() => {
-    return getSavedCredentials();
-  });
-
-  const [isSupabaseConnected, setIsSupabaseConnected] = useState<boolean>(() => {
-    return false;
-  });
-  const [cloudSaveStatus, setCloudSaveStatus] = useState<'idle' | 'unsaved' | 'saving' | 'saved' | 'error'>('idle');
+  const [isAdmin, setIsAdmin] = useState<boolean>(false);
+  const [adminUser, setAdminUser] = useState<string | null>(null);
+  const [authReady, setAuthReady] = useState<boolean>(false);
+  const [isFirebaseConnected, setIsFirebaseConnected] = useState<boolean>(false);
+  const [isMigratedToFirebase, setIsMigratedToFirebase] = useState<boolean>(false);
+  const [cloudSaveStatus, setCloudSaveStatus] = useState<
+    'idle' | 'unsaved' | 'saving' | 'saved' | 'error'
+  >('idle');
   const [cloudSaveError, setCloudSaveError] = useState<string | null>(null);
-  const [cloudReady, setCloudReady] = useState(false);
-  const lastCloudSnapshot = useRef<string | null>(null);
+
   const hasUnsavedChanges = useRef(false);
   const localChangeVersion = useRef(0);
-  const stateRef = useRef<PortfolioSnapshot>({ settings, projects, experience, education, media });
+  const autoMigrationAttempted = useRef(false);
+  const stateRef = useRef<PortfolioSnapshot>({
+    settings,
+    projects,
+    experience,
+    education,
+    media
+  });
   stateRef.current = { settings, projects, experience, education, media };
 
   const markUnsavedChanges = () => {
     localChangeVersion.current += 1;
     if (hasUnsavedChanges.current) return;
     hasUnsavedChanges.current = true;
-    setCloudSaveStatus((current) => current === 'saving' ? current : 'unsaved');
+    setCloudSaveStatus((current) => (current === 'saving' ? current : 'unsaved'));
     setCloudSaveError(null);
   };
 
-  const persistSnapshotNow = async (nextSnapshot: PortfolioSnapshot): Promise<{ success: boolean; error?: string }> => {
+  const persistSnapshotNow = async (
+    nextSnapshot: PortfolioSnapshot,
+    options?: { markMigrated?: boolean }
+  ): Promise<{ success: boolean; error?: string }> => {
     markUnsavedChanges();
     stateRef.current = nextSnapshot;
     setSettings(nextSnapshot.settings);
@@ -289,8 +302,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       console.warn('Local storage write warning:', e);
     }
 
-    const supabase = getSupabase();
-    if (!supabase || !isSupabaseConnected) {
+    if (!isAdmin) {
       setCloudSaveStatus('saved');
       return { success: true };
     }
@@ -300,17 +312,15 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setCloudSaveError(null);
 
     try {
-      const result = await savePortfolioSnapshot(nextSnapshot);
+      const result = await saveFullPortfolioToFirestore(nextSnapshot, options);
       if (!result.success) {
-        console.warn('Supabase snapshot save notice:', result.error);
-        setCloudSaveStatus('unsaved');
-        setCloudSaveError(result.error || 'Cloud sync pending');
-        return { success: true, error: result.error };
+        setCloudSaveStatus('error');
+        setCloudSaveError(result.error || 'Could not save to Firebase Firestore.');
+        return { success: false, error: result.error };
       }
 
-      if (result.updatedAt) safeStorage.setItem(STORAGE_KEYS.CLOUD_UPDATED_AT, result.updatedAt);
-      setIsSupabaseConnected(true);
-      lastCloudSnapshot.current = JSON.stringify(nextSnapshot);
+      setIsFirebaseConnected(true);
+      if (options?.markMigrated) setIsMigratedToFirebase(true);
       if (versionAtSave === localChangeVersion.current) {
         hasUnsavedChanges.current = false;
         setCloudSaveStatus('saved');
@@ -319,14 +329,14 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
       return { success: true };
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Could not sync portfolio to Supabase.';
-      setCloudSaveStatus('unsaved');
+      const message =
+        error instanceof Error ? error.message : 'Could not sync portfolio to Firebase Firestore.';
+      setCloudSaveStatus('error');
       setCloudSaveError(message);
-      return { success: true, error: message };
+      return { success: false, error: message };
     }
   };
 
-  /** Permanently removes any candidate URLs that are no longer referenced anywhere in nextState. */
   const cleanupUnreferencedMedia = async (
     candidateUrls: string[],
     nextState: PortfolioSnapshot
@@ -345,7 +355,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return { nextMedia: nextState.media, deletedCount: 0 };
     }
 
-    const storageRes = await deleteMediaFromSupabase(removable);
+    const storageRes = await deleteMediaFromFirebase(removable);
     const removableSet = new Set(removable);
     const nextMedia = nextState.media.filter((asset) => !removableSet.has(asset.url.trim()));
 
@@ -356,189 +366,267 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     };
   };
 
-  // Sync to local storage for fast boot
+  // Persist to localStorage for instant rendering
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      try { safeStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(settings)); }
-      catch (e) { console.warn('Storage sync error:', e); }
+      try {
+        safeStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(settings));
+      } catch (e) {
+        console.warn('Storage sync error:', e);
+      }
     }, 150);
     return () => window.clearTimeout(timer);
   }, [settings]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      try { safeStorage.setItem(STORAGE_KEYS.PROJECTS, JSON.stringify(projects)); }
-      catch (e) { console.warn('Storage sync error:', e); }
+      try {
+        safeStorage.setItem(STORAGE_KEYS.PROJECTS, JSON.stringify(projects));
+      } catch (e) {
+        console.warn('Storage sync error:', e);
+      }
     }, 150);
     return () => window.clearTimeout(timer);
   }, [projects]);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => safeStorage.setItem(STORAGE_KEYS.EXPERIENCE, JSON.stringify(experience)), 150);
+    const timer = window.setTimeout(
+      () => safeStorage.setItem(STORAGE_KEYS.EXPERIENCE, JSON.stringify(experience)),
+      150
+    );
     return () => window.clearTimeout(timer);
   }, [experience]);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => safeStorage.setItem(STORAGE_KEYS.EDUCATION, JSON.stringify(education)), 150);
+    const timer = window.setTimeout(
+      () => safeStorage.setItem(STORAGE_KEYS.EDUCATION, JSON.stringify(education)),
+      150
+    );
     return () => window.clearTimeout(timer);
   }, [education]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      try { safeStorage.setItem(STORAGE_KEYS.MEDIA, JSON.stringify(media)); }
-      catch (e) { console.warn('Storage sync error:', e); }
+      try {
+        safeStorage.setItem(STORAGE_KEYS.MEDIA, JSON.stringify(media));
+      } catch (e) {
+        console.warn('Storage sync error:', e);
+      }
     }, 150);
     return () => window.clearTimeout(timer);
   }, [media]);
 
-  // Supabase session, initial cloud load (conditional on updated_at), and admin-only live subscription.
+  // Firebase Auth listener + Firestore load + admin-only realtime subscription
   useEffect(() => {
-    let unsubscribe: (() => void) | null = null;
     let active = true;
+    let unsubscribeSnapshot: (() => void) | null = null;
 
-    async function initSupabase() {
-      setCloudReady(false);
-      if (!isSupabaseConfigured()) {
-        setIsSupabaseConnected(false);
-        setCloudSaveStatus('idle');
-        setCloudSaveError(null);
-        return;
+    const unsubscribeAuth = onAuthStateChanged(auth, async (user) => {
+      if (!active) return;
+
+      if (unsubscribeSnapshot) {
+        unsubscribeSnapshot();
+        unsubscribeSnapshot = null;
       }
 
-      try {
-        const supabase = getSupabase();
-        const { data: sessionData } = await supabase!.auth.getSession();
-        if (!active) return;
-        const session = sessionData.session;
-        setIsAdmin(Boolean(session));
-        setAdminUser(session?.user.email || null);
-        if (session) safeStorage.setItem(STORAGE_KEYS.AUTH, 'true');
-        else safeStorage.removeItem(STORAGE_KEYS.AUTH);
+      const admin = await checkIsAdminUser(user);
+      if (!active) return;
 
-        const hasLocalSnapshot = Boolean(
-          safeStorage.getItem(STORAGE_KEYS.SETTINGS) &&
-          safeStorage.getItem(STORAGE_KEYS.PROJECTS)
-        );
-        const knownUpdatedAt = hasLocalSnapshot
-          ? safeStorage.getItem(STORAGE_KEYS.CLOUD_UPDATED_AT)
-          : null;
+      setIsAdmin(admin);
+      setAdminUser(admin ? user?.email || 'Admin' : null);
+      if (admin) {
+        safeStorage.setItem(STORAGE_KEYS.AUTH, 'true');
+      } else {
+        safeStorage.removeItem(STORAGE_KEYS.AUTH);
+      }
+      setAuthReady(true);
 
-        const { snapshot, connected, updatedAt, notModified, error } = await fetchPortfolioSnapshot(knownUpdatedAt);
-        if (!active) return;
-        setIsSupabaseConnected(connected);
-        if (error) {
-          console.error('Supabase portfolio load failed:', error);
-          setCloudSaveStatus('error');
-          setCloudSaveError(error);
-        } else {
-          setCloudSaveStatus(snapshot || notModified ? 'saved' : 'idle');
-          setCloudSaveError(null);
-        }
+      const loadRes = await fetchPortfolioFromFirestore(admin);
+      if (!active) return;
 
-        if (updatedAt) {
-          safeStorage.setItem(STORAGE_KEYS.CLOUD_UPDATED_AT, updatedAt);
-        }
+      setIsFirebaseConnected(loadRes.connected);
+      setIsMigratedToFirebase(loadRes.isMigrated);
 
-        if (snapshot) {
-          lastCloudSnapshot.current = JSON.stringify(snapshot);
-          hasUnsavedChanges.current = false;
-          setSettings(mergeSiteSettings(snapshot.settings));
-          setProjects(snapshot.projects);
-          setExperience(snapshot.experience);
-          setEducation(snapshot.education);
-          setMedia(snapshot.media);
-        } else if (notModified) {
-          hasUnsavedChanges.current = false;
-        } else {
-          lastCloudSnapshot.current = null;
-          hasUnsavedChanges.current = false;
-        }
-
-        // Only subscribe to Realtime updates for authenticated admins to avoid background egress for public visitors.
-        if (session) {
-          unsubscribe = subscribeToPortfolioSnapshot((fresh) => {
-            if (!active || hasUnsavedChanges.current) return;
-            const serialized = JSON.stringify(fresh);
-            if (serialized === lastCloudSnapshot.current) return;
-            lastCloudSnapshot.current = serialized;
-            setSettings(mergeSiteSettings(fresh.settings));
-            setProjects(fresh.projects);
-            setExperience(fresh.experience);
-            setEducation(fresh.education);
-            setMedia(fresh.media);
-          });
-        }
-        setCloudReady(connected && Boolean(session));
-      } catch (err) {
-        console.warn('Supabase initialization notice:', err);
-        setIsSupabaseConnected(false);
-        setCloudReady(false);
+      if (loadRes.error) {
+        console.warn('Firestore load notice:', loadRes.error);
         setCloudSaveStatus('error');
-        setCloudSaveError(err instanceof Error ? err.message : 'Unable to connect to Supabase.');
-      }
-    }
-
-    void initSupabase();
-    return () => {
-      active = false;
-      if (unsubscribe) unsubscribe();
-    };
-  }, [supabaseConfig]);
-
-  const updateSupabaseConfig = (url: string, key: string): boolean => {
-    const success = saveSupabaseCredentials(url, key);
-    if (success) {
-      setCloudReady(false);
-      setSupabaseConfigState({ url: url.trim(), key: key.trim() });
-      setIsSupabaseConnected(isSupabaseConfigured());
-    }
-    return success;
-  };
-
-  const syncAllProjectsToSupabase = useCallback(async (): Promise<{ success: boolean; count: number; message: string }> => {
-    if (!isSupabaseConfigured()) {
-      setCloudSaveStatus('error');
-      setCloudSaveError('Supabase is not configured.');
-      return { success: false, count: 0, message: 'Supabase credentials are not configured yet.' };
-    }
-
-    const versionAtSave = localChangeVersion.current;
-    try {
-      setCloudSaveStatus('saving');
-      setCloudSaveError(null);
-      const snapshot = { settings, projects, experience, education, media };
-      const serialized = JSON.stringify(snapshot);
-      const result = await savePortfolioSnapshot(snapshot);
-      if (!result.success) throw new Error(result.error || 'Cloud save failed.');
-      if (result.updatedAt) safeStorage.setItem(STORAGE_KEYS.CLOUD_UPDATED_AT, result.updatedAt);
-      setIsSupabaseConnected(true);
-      lastCloudSnapshot.current = serialized;
-      if (versionAtSave === localChangeVersion.current) {
+        setCloudSaveError(loadRes.error);
+      } else if (loadRes.hasRemoteData && loadRes.snapshot) {
+        const snap = loadRes.snapshot;
+        if (snap.settings) setSettings(mergeSiteSettings(sanitizeLegacyMediaUrls(snap.settings)));
+        if (snap.projects && snap.projects.length > 0) {
+          setProjects(sanitizeLegacyMediaUrls(snap.projects));
+        }
+        if (snap.experience && snap.experience.length > 0) {
+          setExperience(sanitizeLegacyMediaUrls(snap.experience));
+        }
+        if (snap.education && snap.education.length > 0) {
+          setEducation(sanitizeLegacyMediaUrls(snap.education));
+        }
+        if (snap.media) {
+          setMedia(sanitizeLegacyMediaUrls(snap.media));
+        }
         hasUnsavedChanges.current = false;
         setCloudSaveStatus('saved');
+        setCloudSaveError(null);
       } else {
-        setCloudSaveStatus('unsaved');
+        setCloudSaveStatus('idle');
+        setCloudSaveError(null);
       }
-      return {
-        success: true,
-        count: projects.length,
-        message: `Portfolio snapshot saved. ${projects.length} projects are in Supabase.`
-      };
-    } catch (err: any) {
-      const message = err.message || 'Unknown error';
-      if (versionAtSave === localChangeVersion.current) {
-        setCloudSaveStatus('error');
-        setCloudSaveError(message);
-      } else {
-        setCloudSaveStatus('unsaved');
+
+      // Auto-migrate Supabase data to Firebase Firestore on first authenticated admin session
+      if (
+        admin &&
+        loadRes.connected &&
+        (!loadRes.hasRemoteData || !loadRes.isMigrated) &&
+        !autoMigrationAttempted.current
+      ) {
+        autoMigrationAttempted.current = true;
+        setCloudSaveStatus('saving');
+        const migrationSnapshot: PortfolioSnapshot = {
+          settings: loadRes.snapshot?.settings
+            ? mergeSiteSettings(loadRes.snapshot.settings)
+            : stateRef.current.settings,
+          projects:
+            loadRes.snapshot?.projects && loadRes.snapshot.projects.length > 0
+              ? loadRes.snapshot.projects
+              : stateRef.current.projects,
+          experience:
+            loadRes.snapshot?.experience && loadRes.snapshot.experience.length > 0
+              ? loadRes.snapshot.experience
+              : stateRef.current.experience,
+          education:
+            loadRes.snapshot?.education && loadRes.snapshot.education.length > 0
+              ? loadRes.snapshot.education
+              : stateRef.current.education,
+          media:
+            loadRes.snapshot?.media && loadRes.snapshot.media.length > 0
+              ? loadRes.snapshot.media
+              : stateRef.current.media
+        };
+        const seedRes = await saveFullPortfolioToFirestore(migrationSnapshot, {
+          markMigrated: true
+        });
+        if (!active) return;
+        if (seedRes.success) {
+          setIsMigratedToFirebase(true);
+          setCloudSaveStatus('saved');
+          setCloudSaveError(null);
+        } else {
+          setCloudSaveStatus('error');
+          setCloudSaveError(seedRes.error || 'Auto-migration failed.');
+        }
       }
+
+      // Only attach live onSnapshot listeners when auth is ready and user is authenticated admin
+      if (admin && loadRes.connected) {
+        unsubscribeSnapshot = subscribeToPortfolioFirestore((partial) => {
+          if (!active || hasUnsavedChanges.current) return;
+          if (partial.settings) setSettings(mergeSiteSettings(partial.settings));
+          if (partial.projects) setProjects(partial.projects);
+          if (partial.experience) setExperience(partial.experience);
+          if (partial.education) setEducation(partial.education);
+          if (partial.media) setMedia(partial.media);
+        });
+      }
+    });
+
+    return () => {
+      active = false;
+      unsubscribeAuth();
+      if (unsubscribeSnapshot) unsubscribeSnapshot();
+    };
+  }, []);
+
+  const syncAllToFirebase = useCallback(
+    async (options?: { markMigrated?: boolean }): Promise<{
+      success: boolean;
+      count: number;
+      message: string;
+    }> => {
+      if (!isAdmin) {
+        return {
+          success: false,
+          count: 0,
+          message: 'Sign in with Google Admin account before syncing to Firebase.'
+        };
+      }
+
+      const versionAtSave = localChangeVersion.current;
+      try {
+        setCloudSaveStatus('saving');
+        setCloudSaveError(null);
+        const snapshot: PortfolioSnapshot = {
+          settings,
+          projects,
+          experience,
+          education,
+          media
+        };
+        const res = await saveFullPortfolioToFirestore(snapshot, options);
+        if (!res.success) {
+          throw new Error(res.error || 'Firestore save failed.');
+        }
+        setIsFirebaseConnected(true);
+        if (options?.markMigrated) setIsMigratedToFirebase(true);
+        if (versionAtSave === localChangeVersion.current) {
+          hasUnsavedChanges.current = false;
+          setCloudSaveStatus('saved');
+        } else {
+          setCloudSaveStatus('unsaved');
+        }
+        return {
+          success: true,
+          count: projects.length,
+          message: `Portfolio saved to Firebase Firestore (${projects.length} projects synced).`
+        };
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : 'Unknown error';
+        if (versionAtSave === localChangeVersion.current) {
+          setCloudSaveStatus('error');
+          setCloudSaveError(message);
+        } else {
+          setCloudSaveStatus('unsaved');
+        }
+        return {
+          success: false,
+          count: 0,
+          message: `Sync failed: ${message}`
+        };
+      }
+    },
+    [isAdmin, settings, projects, experience, education, media]
+  );
+
+  const seedMigratedDataToFirebase = useCallback(async (): Promise<{
+    success: boolean;
+    message: string;
+  }> => {
+    if (!isAdmin) {
       return {
         success: false,
-        count: 0,
-        message: `Sync failed: ${message}`
+        message: 'Sign in with your Google Admin account to push migrated data to Firestore.'
       };
     }
-  }, [settings, projects, experience, education, media]);
+    const migrated: PortfolioSnapshot = {
+      settings: initialSiteSettings,
+      projects: initialProjects,
+      experience: initialExperience,
+      education: initialEducation,
+      media: initialMediaAssets
+    };
+    const res = await persistSnapshotNow(migrated, { markMigrated: true });
+    if (res.success) {
+      return {
+        success: true,
+        message: `Migrated ${initialProjects.length} projects, ${initialExperience.length} experience, ${initialEducation.length} education, and ${initialMediaAssets.length} media assets to Firebase Firestore.`
+      };
+    }
+    return {
+      success: false,
+      message: res.error || 'Migration to Firebase Firestore failed.'
+    };
+  }, [isAdmin]);
 
   const saveProjectsNow = async (
     nextProjects: Project[],
@@ -568,82 +656,48 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     };
   };
 
-  const login = async (email: string, password: string): Promise<boolean> => {
-    const trimmedEmail = email.trim();
-    // 1. Try Supabase Auth if configured
-    const supabase = getSupabase();
-    if (supabase && trimmedEmail && password) {
-      try {
-        const { data, error } = await supabase.auth.signInWithPassword({ email: trimmedEmail, password });
-        if (!error && data.session) {
-          setIsAdmin(true);
-          const emailUser = data.user.email || trimmedEmail;
-          setAdminUser(emailUser);
-          setCloudReady(true);
-          safeStorage.setItem(STORAGE_KEYS.AUTH, 'true');
-          safeStorage.setItem('yc_portfolio_admin_user', emailUser);
-          return true;
-        }
-      } catch (e) {
-        console.warn('Supabase auth attempt notice:', e);
+  const loginWithGoogle = async (): Promise<{ success: boolean; error?: string }> => {
+    try {
+      const cred = await signInWithPopup(auth, googleProvider);
+      const allowed = await checkIsAdminUser(cred.user);
+      if (!allowed) {
+        const email = cred.user?.email || 'this account';
+        await signOut(auth);
+        return {
+          success: false,
+          error: `Signed-in account (${email}) is not authorized as a portfolio administrator.`
+        };
       }
+      return { success: true };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Google Sign-In failed.';
+      return { success: false, error: message };
     }
-
-    // 2. Local studio passkey authentication (requires the stored secure admin passkey)
-    const storedPass = safeStorage.getItem('yc_portfolio_local_admin_pass') || 'admin123';
-    if (password === storedPass) {
-      setIsAdmin(true);
-      const user = trimmedEmail || 'admin@yogendrachaudhary.com';
-      setAdminUser(user);
-      safeStorage.setItem(STORAGE_KEYS.AUTH, 'true');
-      safeStorage.setItem('yc_portfolio_admin_user', user);
-      return true;
-    }
-
-    return false;
-  };
-
-  const changeAdminPassword = async (newPassword: string): Promise<boolean> => {
-    if (newPassword.trim().length < 4) return false;
-    safeStorage.setItem('yc_portfolio_local_admin_pass', newPassword.trim());
-    const supabase = getSupabase();
-    if (supabase && newPassword.trim().length >= 8) {
-      try {
-        await supabase.auth.updateUser({ password: newPassword });
-      } catch (e) {
-        /* ignore */
-      }
-    }
-    return true;
   };
 
   const logout = async () => {
-    const supabase = getSupabase();
-    if (supabase) {
-      try { await supabase.auth.signOut(); } catch (e) { /* ignore */ }
+    try {
+      await signOut(auth);
+    } catch {
+      // Ignore signOut errors
     }
-    setCloudReady(false);
     setCloudSaveStatus('idle');
     setCloudSaveError(null);
     setIsAdmin(false);
     setAdminUser(null);
     safeStorage.removeItem(STORAGE_KEYS.AUTH);
-    safeStorage.removeItem('yc_portfolio_admin_user');
   };
 
   const updateSettings = (newSettings: Partial<SiteSettings>) => {
     markUnsavedChanges();
-    setSettings((prev) => {
-      const merged: SiteSettings = {
-        ...prev,
-        ...newSettings,
-        seo: {
-          ...prev.seo,
-          ...(newSettings.seo || {})
-        }
-      };
-      return merged;
-    });
+    setSettings((prev) => ({
+      ...prev,
+      ...newSettings,
+      seo: {
+        ...prev.seo,
+        ...(newSettings.seo || {})
+      }
+    }));
   };
 
   const addProject = (projectData: Partial<Project>): Project => {
@@ -660,10 +714,22 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       id,
       title: projectData.title || 'Untitled Project',
       slug,
-      shortSummary: projectData.shortSummary || projectData.heroSubtitle || 'A case study on designing modern product experiences.',
-      heroSubtitle: projectData.heroSubtitle || projectData.shortSummary || 'A case study on designing modern product experiences.',
-      introduction: projectData.introduction || projectData.summary || 'Overview of this product design project.',
-      summary: projectData.summary || projectData.introduction || 'Overview of this product design project.',
+      shortSummary:
+        projectData.shortSummary ||
+        projectData.heroSubtitle ||
+        'A case study on designing modern product experiences.',
+      heroSubtitle:
+        projectData.heroSubtitle ||
+        projectData.shortSummary ||
+        'A case study on designing modern product experiences.',
+      introduction:
+        projectData.introduction ||
+        projectData.summary ||
+        'Overview of this product design project.',
+      summary:
+        projectData.summary ||
+        projectData.introduction ||
+        'Overview of this product design project.',
       category: projectData.category || 'product',
       categoryLabel: projectData.categoryLabel || 'Case Study',
       mediaNote: projectData.mediaNote || 'UI/UX & Product Design',
@@ -689,24 +755,30 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       deliverableGroups: projectData.deliverableGroups,
       figmaUrl: projectData.figmaUrl || 'https://www.figma.com',
       figmaButtonText: projectData.figmaButtonText || 'View Figma File',
-      showFigmaButton: projectData.showFigmaButton !== undefined ? projectData.showFigmaButton : true,
+      showFigmaButton:
+        projectData.showFigmaButton !== undefined ? projectData.showFigmaButton : true,
       externalProjectUrl: projectData.externalProjectUrl || '',
-      showExternalProjectButton: projectData.showExternalProjectButton !== undefined ? projectData.showExternalProjectButton : true,
-      sections: projectData.sections || normalizeProjectSections({
-        ...projectData,
-        id,
-        title: projectData.title || 'Untitled Project',
-        slug,
-        summary: projectData.summary || '',
-        category: 'product',
-        categoryLabel: 'Case Study',
-        coverImage: '',
-        year: '2026',
-        order: newOrder,
-        status: 'published',
-        featured: true,
-        route: `/${slug}`
-      } as Project),
+      showExternalProjectButton:
+        projectData.showExternalProjectButton !== undefined
+          ? projectData.showExternalProjectButton
+          : true,
+      sections:
+        projectData.sections ||
+        normalizeProjectSections({
+          ...projectData,
+          id,
+          title: projectData.title || 'Untitled Project',
+          slug,
+          summary: projectData.summary || '',
+          category: 'product',
+          categoryLabel: 'Case Study',
+          coverImage: '',
+          year: '2026',
+          order: newOrder,
+          status: 'published',
+          featured: true,
+          route: `/${slug}`
+        } as Project),
       seo: projectData.seo || {
         title: `${projectData.title || 'Project'} — Yogendra Chaudhary`,
         description: projectData.shortSummary || 'UI/UX Case Study',
@@ -787,12 +859,10 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       orderedIds.forEach((pid, idx) => {
         const item = map.get(pid);
         if (item) {
-          const updated = { ...item, order: idx + 1, displayOrder: idx + 1 };
-          reordered.push(updated);
+          reordered.push({ ...item, order: idx + 1, displayOrder: idx + 1 });
           map.delete(pid);
         }
       });
-      // Append any remaining
       map.forEach((item) => {
         reordered.push(item);
       });
@@ -840,7 +910,9 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const updateExperience = (id: string, updates: Partial<ExperienceItem>) => {
     markUnsavedChanges();
-    const nextExperience = stateRef.current.experience.map((e) => (e.id === id ? { ...e, ...updates } : e));
+    const nextExperience = stateRef.current.experience.map((e) =>
+      e.id === id ? { ...e, ...updates } : e
+    );
     stateRef.current = { ...stateRef.current, experience: nextExperience };
     setExperience(nextExperience);
   };
@@ -853,7 +925,8 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const current = stateRef.current;
     const targetExp = current.experience.find((entry) => entry.id === expId);
     const legacyCertificates = current.settings.certificates ?? [];
-    const legacyOwner = current.experience.find((entry) => entry.visible) ?? current.experience[0];
+    const legacyOwner =
+      current.experience.find((entry) => entry.visible) ?? current.experience[0];
 
     const previousUrls = new Set<string>();
     (targetExp?.certificates || []).forEach((cert) => cert.url && previousUrls.add(cert.url));
@@ -877,7 +950,12 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       entry.id === expId ? { ...entry, certificates: nextCertificates } : entry
     );
 
-    const nextMedia = [...newlyAddedAssets, ...current.media.filter((m) => !newlyAddedAssets.some((n) => n.id === m.id || n.url === m.url))];
+    const nextMedia = [
+      ...newlyAddedAssets,
+      ...current.media.filter(
+        (m) => !newlyAddedAssets.some((n) => n.id === m.id || n.url === m.url)
+      )
+    ];
     const draftSnapshot: PortfolioSnapshot = {
       ...current,
       settings: nextSettings,
@@ -927,7 +1005,9 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const updateEducation = (id: string, updates: Partial<EducationItem>) => {
     markUnsavedChanges();
-    const nextEducation = stateRef.current.education.map((e) => (e.id === id ? { ...e, ...updates } : e));
+    const nextEducation = stateRef.current.education.map((e) =>
+      e.id === id ? { ...e, ...updates } : e
+    );
     stateRef.current = { ...stateRef.current, education: nextEducation };
     setEducation(nextEducation);
   };
@@ -1017,7 +1097,9 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     name: string,
     size: number
   ): Promise<{ success: boolean; deletedPrevious?: boolean; error?: string }> => {
-    if (!isAdmin) return { success: false, error: 'Sign in to Supabase Auth before replacing the resume.' };
+    if (!isAdmin) {
+      return { success: false, error: 'Sign in with Google Admin before replacing the resume.' };
+    }
     return replaceSettingMedia('resumeUrl', url, {
       name,
       mimeType: 'application/pdf',
@@ -1046,7 +1128,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     };
 
     if (!otherAssetSharesUrl && targetUrl) {
-      const storageRes = await deleteMediaFromSupabase([targetUrl]);
+      const storageRes = await deleteMediaFromFirebase([targetUrl]);
       storageError = storageRes.error;
       unlinked = stripMediaUrlsFromPortfolio(
         new Set([targetUrl]),
@@ -1098,15 +1180,12 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setProjects(initialProjects);
     setExperience(initialExperience);
     setEducation(initialEducation);
-    setMedia([
-      { id: 'media-01', name: 'Hero ID portrait', url: '/assets/media/hero-id-portrait.jpeg', mimeType: 'image/jpeg', size: 704000, uploadedAt: new Date().toISOString() },
-      { id: 'media-02', name: 'SOMTU Case Cover', url: '/assets/media/somtu-cover.webp', mimeType: 'image/webp', size: 75800, uploadedAt: new Date().toISOString() },
-      { id: 'media-03', name: 'SOMTU Design System', url: '/assets/media/somtu-design-system.webp', mimeType: 'image/webp', size: 52400, uploadedAt: new Date().toISOString() },
-      { id: 'media-04', name: 'The Vedic Sewa Cover', url: '/assets/media/vedic-sewa-cover.png', mimeType: 'image/png', size: 118800, uploadedAt: new Date().toISOString() }
-    ]);
+    setMedia(initialMediaAssets);
     safeStorage.removeItem(STORAGE_KEYS.SETTINGS);
     safeStorage.removeItem(STORAGE_KEYS.PROJECTS);
-    safeStorage.removeItem(STORAGE_KEYS.CLOUD_UPDATED_AT);
+    safeStorage.removeItem(STORAGE_KEYS.EXPERIENCE);
+    safeStorage.removeItem(STORAGE_KEYS.EDUCATION);
+    safeStorage.removeItem(STORAGE_KEYS.MEDIA);
   };
 
   return (
@@ -1119,16 +1198,18 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         media,
         isAdmin,
         adminUser,
-        isSupabaseConnected,
+        authReady,
+        isFirebaseConnected,
+        isMigratedToFirebase,
+        firebaseProjectId: FIREBASE_PROJECT_ID,
+        firebaseDatabaseId: FIREBASE_DATABASE_ID,
         cloudSaveStatus,
         cloudSaveError,
-        supabaseConfig,
-        updateSupabaseConfig,
-        syncAllProjectsToSupabase,
+        syncAllToFirebase,
+        seedMigratedDataToFirebase,
         saveProjectsNow,
-        login,
+        loginWithGoogle,
         logout,
-        changeAdminPassword,
         updateSettings,
         replaceSettingMedia,
         addProject,
@@ -1164,4 +1245,3 @@ export const usePortfolio = () => {
   }
   return context;
 };
-
