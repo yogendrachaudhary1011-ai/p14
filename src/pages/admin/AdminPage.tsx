@@ -12,6 +12,11 @@ import {
   fetchVisitorLogsFromFirestore,
   clearVisitorLogsInFirestore
 } from '../../utils/firebaseService';
+import {
+  FIREBASE_OAUTH_CLIENT_ID,
+  fetchAuthorizedDomains,
+  isHostnameAuthorized
+} from '../../firebase';
 import { findMediaUrlUsages } from '../../utils/mediaLifecycle';
 import { getLocalVisitorLogs, clearLocalVisitorLogs } from '../../utils/visitorTracking';
 import { inferMediaMimeType, compressAndOptimizeImage, isThumbnailLabelOrName } from '../../utils/media';
@@ -53,6 +58,26 @@ import {
 } from 'lucide-react';
 import { TabType } from '../../components/admin/ProjectEditor';
 import './admin.css';
+
+interface GoogleAccountsIdApi {
+  initialize: (config: {
+    client_id: string;
+    callback: (response: { credential?: string }) => void;
+    auto_select?: boolean;
+    cancel_on_tap_outside?: boolean;
+  }) => void;
+  renderButton: (
+    parent: HTMLElement,
+    options: {
+      type?: 'standard' | 'icon';
+      theme?: 'outline' | 'filled_blue' | 'filled_black';
+      size?: 'large' | 'medium' | 'small';
+      text?: 'signin_with' | 'signup_with' | 'continue_with' | 'signin';
+      shape?: 'rectangular' | 'pill' | 'circle' | 'square';
+      width?: number | string;
+    }
+  ) => void;
+}
 
 // Hoisted navigation specification to prevent re-allocating on every render
 const NAV_TABS = [
@@ -120,6 +145,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
     seedMigratedDataToFirebase,
     saveProjectsNow,
     loginWithGoogle,
+    loginWithGoogleIdToken,
     logout,
     updateSettings,
     replaceSettingMedia,
@@ -152,6 +178,13 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
   // Login state (Firebase Google Sign-In)
   const [loginError, setLoginError] = useState('');
   const [isLoggingIn, setIsLoggingIn] = useState(false);
+  const [authorizedDomains, setAuthorizedDomains] = useState<string[]>([]);
+  const [domainCheckLoaded, setDomainCheckLoaded] = useState(false);
+  const [showGsiFallback, setShowGsiFallback] = useState(false);
+  const [gsiError, setGsiError] = useState<string | null>(null);
+  const gsiButtonRef = useRef<HTMLDivElement>(null);
+  const loginWithGoogleIdTokenRef = useRef(loginWithGoogleIdToken);
+  loginWithGoogleIdTokenRef.current = loginWithGoogleIdToken;
 
   // Confirmation dialog modal state
   const [confirmDialog, setConfirmDialog] = useState<{
@@ -260,6 +293,129 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
     setTimeout(() => setCopiedId(null), 2000);
   };
  
+  const currentHostname = typeof window !== 'undefined' ? window.location.hostname : '';
+  const isCurrentHostAuthorized = useMemo(() => {
+    if (!domainCheckLoaded || authorizedDomains.length === 0) return true;
+    return isHostnameAuthorized(currentHostname, authorizedDomains);
+  }, [domainCheckLoaded, authorizedDomains, currentHostname]);
+
+  const authorizedPreviewHosts = useMemo(
+    () =>
+      authorizedDomains.filter(
+        (domain) => domain.endsWith('.run.app') && !domain.startsWith('ais-mob-')
+      ),
+    [authorizedDomains]
+  );
+
+  useEffect(() => {
+    if (isAdmin) return;
+    let active = true;
+    void fetchAuthorizedDomains().then((domains) => {
+      if (!active) return;
+      setAuthorizedDomains(domains);
+      setDomainCheckLoaded(true);
+      if (domains.length > 0 && !isHostnameAuthorized(window.location.hostname, domains)) {
+        setShowGsiFallback(true);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [isAdmin]);
+
+  useEffect(() => {
+    if (isAdmin || !showGsiFallback || !FIREBASE_OAUTH_CLIENT_ID) return;
+    let cancelled = false;
+
+    const initGsi = () => {
+      if (cancelled || !gsiButtonRef.current) return;
+      const gsi = (
+        window as unknown as {
+          google?: { accounts?: { id?: GoogleAccountsIdApi } };
+        }
+      ).google?.accounts?.id;
+      if (!gsi) {
+        setGsiError('Google Identity Services could not initialize on this origin.');
+        return;
+      }
+      try {
+        setGsiError(null);
+        gsi.initialize({
+          client_id: FIREBASE_OAUTH_CLIENT_ID,
+          callback: (response) => {
+            if (!response?.credential) {
+              setLoginError('Google sign-in did not return a credential token.');
+              return;
+            }
+            setIsLoggingIn(true);
+            setLoginError('');
+            void loginWithGoogleIdTokenRef
+              .current(response.credential)
+              .then((result) => {
+                if (result.success) {
+                  setLoginError('');
+                  showNotice('Signed in with Google. Firebase workspace ready!');
+                } else {
+                  setLoginError(
+                    result.error ||
+                      'Google sign-in failed. Please use an authorized admin Google account.'
+                  );
+                }
+              })
+              .finally(() => {
+                setIsLoggingIn(false);
+              });
+          },
+          auto_select: false,
+          cancel_on_tap_outside: true
+        });
+        gsiButtonRef.current.innerHTML = '';
+        gsi.renderButton(gsiButtonRef.current, {
+          type: 'standard',
+          theme: 'filled_black',
+          size: 'large',
+          text: 'signin_with',
+          shape: 'rectangular',
+          width: 320
+        });
+      } catch (err) {
+        setGsiError(err instanceof Error ? err.message : 'Unable to render Google Sign-In button.');
+      }
+    };
+
+    const existingScript = document.querySelector<HTMLScriptElement>(
+      'script[src="https://accounts.google.com/gsi/client"]'
+    );
+    if (
+      (window as unknown as { google?: { accounts?: { id?: GoogleAccountsIdApi } } }).google
+        ?.accounts?.id
+    ) {
+      initGsi();
+    } else if (existingScript) {
+      existingScript.addEventListener('load', initGsi);
+      return () => {
+        cancelled = true;
+        existingScript.removeEventListener('load', initGsi);
+      };
+    } else {
+      const script = document.createElement('script');
+      script.src = 'https://accounts.google.com/gsi/client';
+      script.async = true;
+      script.defer = true;
+      script.onload = initGsi;
+      script.onerror = () => {
+        if (!cancelled) {
+          setGsiError('Failed to load Google Sign-In script from accounts.google.com.');
+        }
+      };
+      document.head.appendChild(script);
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isAdmin, showGsiFallback]);
+
   const handleGoogleLogin = async () => {
     if (isLoggingIn) return;
     setIsLoggingIn(true);
@@ -270,7 +426,15 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
         setLoginError('');
         showNotice('Signed in with Google. Firebase workspace ready!');
       } else {
-        setLoginError(result.error || 'Google sign-in failed. Please use an authorized admin Google account.');
+        if (
+          result.errorCode === 'auth/unauthorized-domain' ||
+          result.errorCode === 'auth/popup-blocked'
+        ) {
+          setShowGsiFallback(true);
+        }
+        setLoginError(
+          result.error || 'Google sign-in failed. Please use an authorized admin Google account.'
+        );
       }
     } finally {
       setIsLoggingIn(false);
@@ -462,6 +626,36 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
 
             {loginError && <div className="admin-login-error">{loginError}</div>}
 
+            {!isCurrentHostAuthorized && (
+              <div className="mb-4 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5 text-xs text-amber-100 space-y-2">
+                <div className="font-semibold text-amber-300">
+                  Domain not in Firebase Authorized Domains: <code>{currentHostname}</code>
+                </div>
+                <p className="text-amber-100/80 leading-relaxed">
+                  Firebase popup auth only runs on authorized origins. Use the direct Google Sign-In
+                  button below, open one of the pre-authorized hosts, or add{' '}
+                  <code>{currentHostname}</code> in Firebase Authentication → Settings → Authorized domains.
+                </p>
+                {authorizedPreviewHosts.length > 0 && (
+                  <div className="pt-1 flex flex-col gap-1">
+                    <span className="text-[11px] font-medium text-amber-200/90">
+                      Authorized preview URLs:
+                    </span>
+                    {authorizedPreviewHosts.slice(-2).map((domain) => (
+                      <a
+                        key={domain}
+                        href={`https://${domain}/admin`}
+                        className="inline-flex items-center gap-1 text-[11px] font-mono text-amber-300 hover:text-amber-200 underline break-all"
+                      >
+                        https://{domain}/admin
+                        <ExternalLink size={11} className="shrink-0" />
+                      </a>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="admin-login-form">
               <button
                 type="button"
@@ -478,6 +672,19 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                   </>
                 )}
               </button>
+
+              {showGsiFallback && FIREBASE_OAUTH_CLIENT_ID && (
+                <div className="pt-2 space-y-2">
+                  <div className="text-[11px] text-zinc-400 text-center">
+                    Alternative Google Sign-In (ID token flow)
+                  </div>
+                  <div ref={gsiButtonRef} className="flex justify-center min-h-[40px]" />
+                  {gsiError && (
+                    <p className="text-[11px] text-amber-400 text-center">{gsiError}</p>
+                  )}
+                </div>
+              )}
+
               <p className="text-[11px] text-zinc-500 text-center pt-1">
                 Protected by Firebase Authentication &amp; Firestore Security Rules
               </p>

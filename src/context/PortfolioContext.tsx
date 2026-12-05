@@ -1,5 +1,12 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
+import {
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  signInWithCredential,
+  signInWithPopup,
+  signOut,
+  User
+} from 'firebase/auth';
 import { doc, getDoc } from 'firebase/firestore';
 import {
   SiteSettings,
@@ -67,7 +74,8 @@ interface PortfolioContextType {
     nextProjects: Project[],
     extraRemovedUrls?: string[]
   ) => Promise<{ success: boolean; deletedMediaCount?: number; error?: string }>;
-  loginWithGoogle: () => Promise<{ success: boolean; error?: string }>;
+  loginWithGoogle: () => Promise<{ success: boolean; error?: string; errorCode?: string }>;
+  loginWithGoogleIdToken: (idToken: string) => Promise<{ success: boolean; error?: string }>;
   logout: () => Promise<void>;
   updateSettings: (newSettings: Partial<SiteSettings>) => void;
   replaceSettingMedia: (
@@ -656,7 +664,11 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     };
   };
 
-  const loginWithGoogle = async (): Promise<{ success: boolean; error?: string }> => {
+  const loginWithGoogle = async (): Promise<{
+    success: boolean;
+    error?: string;
+    errorCode?: string;
+  }> => {
     try {
       const cred = await signInWithPopup(auth, googleProvider);
       const allowed = await checkIsAdminUser(cred.user);
@@ -670,7 +682,53 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
       return { success: true };
     } catch (error) {
+      const errObj = error as { code?: string; message?: string };
+      const errorCode = errObj?.code;
+      if (errorCode === 'auth/unauthorized-domain') {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+        return {
+          success: false,
+          errorCode,
+          error: `Current domain (${host}) is not in Firebase Authorized Domains for popup sign-in.`
+        };
+      }
+      if (errorCode === 'auth/popup-blocked') {
+        return {
+          success: false,
+          errorCode,
+          error: 'Sign-in popup was blocked by your browser. Allow popups or use the Google button below.'
+        };
+      }
+      if (errorCode === 'auth/popup-closed-by-user') {
+        return {
+          success: false,
+          errorCode,
+          error: 'Google sign-in popup was closed before completing authentication.'
+        };
+      }
       const message = error instanceof Error ? error.message : 'Google Sign-In failed.';
+      return { success: false, errorCode, error: message };
+    }
+  };
+
+  const loginWithGoogleIdToken = async (
+    idToken: string
+  ): Promise<{ success: boolean; error?: string }> => {
+    try {
+      const credential = GoogleAuthProvider.credential(idToken);
+      const cred = await signInWithCredential(auth, credential);
+      const allowed = await checkIsAdminUser(cred.user);
+      if (!allowed) {
+        const email = cred.user?.email || 'this account';
+        await signOut(auth);
+        return {
+          success: false,
+          error: `Signed-in account (${email}) is not authorized as a portfolio administrator.`
+        };
+      }
+      return { success: true };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Google ID token sign-in failed.';
       return { success: false, error: message };
     }
   };
@@ -1209,6 +1267,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         seedMigratedDataToFirebase,
         saveProjectsNow,
         loginWithGoogle,
+        loginWithGoogleIdToken,
         logout,
         updateSettings,
         replaceSettingMedia,
