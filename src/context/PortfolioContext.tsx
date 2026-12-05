@@ -42,6 +42,16 @@ import {
   subscribeToPortfolioFirestore
 } from '../utils/firebaseService';
 import {
+  claimStudioAdmin,
+  deleteMediaFromStudioServer,
+  fetchPortfolioFromStudioServer,
+  fetchStudioAuthStatus,
+  loginStudioAdmin,
+  savePortfolioToStudioServer,
+  setStudioAuthToken,
+  StudioAuthMode
+} from '../utils/studioServerService';
+import {
   collectPortfolioMediaUrls,
   collectProjectMediaUrls,
   isManagedUploadUrl,
@@ -75,14 +85,19 @@ interface PortfolioContextType {
     nextProjects: Project[],
     extraRemovedUrls?: string[]
   ) => Promise<{ success: boolean; deletedMediaCount?: number; error?: string }>;
+  studioAuthMode: StudioAuthMode;
   pendingVerificationEmail: string | null;
+  claimAdminPassword: (
+    email: string,
+    password: string
+  ) => Promise<{ success: boolean; error?: string }>;
   loginWithEmailPassword: (
     email: string,
     password: string
   ) => Promise<{
     success: boolean;
+    claimRequired?: boolean;
     needsVerification?: boolean;
-    providerDisabled?: boolean;
     error?: string;
   }>;
   registerAdminWithEmailPassword: (
@@ -283,6 +298,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const [isAdmin, setIsAdmin] = useState<boolean>(false);
   const [adminUser, setAdminUser] = useState<string | null>(null);
+  const [studioAuthMode, setStudioAuthMode] = useState<StudioAuthMode>('loading');
   const [pendingVerificationEmail, setPendingVerificationEmail] = useState<string | null>(null);
   const [authSyncNonce, setAuthSyncNonce] = useState<number>(0);
   const [authReady, setAuthReady] = useState<boolean>(false);
@@ -293,6 +309,9 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   >('idle');
   const [cloudSaveError, setCloudSaveError] = useState<string | null>(null);
 
+  const studioTokenRef = useRef<string | null>(null);
+  const firebaseAdminRef = useRef<boolean>(false);
+  const serverPersistedRef = useRef<boolean>(false);
   const hasUnsavedChanges = useRef(false);
   const localChangeVersion = useRef(0);
   const autoMigrationAttempted = useRef(false);
@@ -345,15 +364,36 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setCloudSaveError(null);
 
     try {
-      const result = await saveFullPortfolioToFirestore(nextSnapshot, options);
-      if (!result.success) {
-        setCloudSaveStatus('error');
-        setCloudSaveError(result.error || 'Could not save to Firebase Firestore.');
-        return { success: false, error: result.error };
+      let savedSomewhere = false;
+      let lastError: string | undefined;
+
+      if (studioTokenRef.current) {
+        const serverRes = await savePortfolioToStudioServer(nextSnapshot, studioTokenRef.current);
+        if (serverRes.success) {
+          savedSomewhere = true;
+          serverPersistedRef.current = true;
+        } else {
+          lastError = serverRes.error;
+        }
       }
 
-      setIsFirebaseConnected(true);
-      if (options?.markMigrated) setIsMigratedToFirebase(true);
+      if (firebaseAdminRef.current) {
+        const result = await saveFullPortfolioToFirestore(nextSnapshot, options);
+        if (result.success) {
+          savedSomewhere = true;
+          setIsFirebaseConnected(true);
+          if (options?.markMigrated) setIsMigratedToFirebase(true);
+        } else if (!savedSomewhere) {
+          lastError = result.error;
+        }
+      }
+
+      if (!savedSomewhere) {
+        setCloudSaveStatus('error');
+        setCloudSaveError(lastError || 'Could not save portfolio changes.');
+        return { success: false, error: lastError || 'Could not save portfolio changes.' };
+      }
+
       if (versionAtSave === localChangeVersion.current) {
         hasUnsavedChanges.current = false;
         setCloudSaveStatus('saved');
@@ -363,7 +403,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return { success: true };
     } catch (error) {
       const message =
-        error instanceof Error ? error.message : 'Could not sync portfolio to Firebase Firestore.';
+        error instanceof Error ? error.message : 'Could not save portfolio changes.';
       setCloudSaveStatus('error');
       setCloudSaveError(message);
       return { success: false, error: message };
@@ -388,14 +428,23 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return { nextMedia: nextState.media, deletedCount: 0 };
     }
 
-    const storageRes = await deleteMediaFromFirebase(removable);
+    let storageError: string | undefined;
+    if (studioTokenRef.current) {
+      const serverDel = await deleteMediaFromStudioServer(removable, studioTokenRef.current);
+      if (serverDel.error) storageError = serverDel.error;
+    }
+    if (firebaseAdminRef.current) {
+      const fbDel = await deleteMediaFromFirebase(removable);
+      if (fbDel.error && !storageError) storageError = fbDel.error;
+    }
+
     const removableSet = new Set(removable);
     const nextMedia = nextState.media.filter((asset) => !removableSet.has(asset.url.trim()));
 
     return {
       nextMedia,
       deletedCount: removable.length,
-      storageError: storageRes.error
+      storageError
     };
   };
 
@@ -449,6 +498,39 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return () => window.clearTimeout(timer);
   }, [media]);
 
+  // Studio Server auth status & initial state hydration
+  useEffect(() => {
+    let active = true;
+    void fetchStudioAuthStatus().then((status) => {
+      if (!active) return;
+      setStudioAuthMode(status ? status.mode : 'claimed');
+    });
+    void fetchPortfolioFromStudioServer(studioTokenRef.current).then((serverSnap) => {
+      if (!active || !serverSnap || hasUnsavedChanges.current) return;
+      if (serverSnap.persisted) {
+        serverPersistedRef.current = true;
+        if (serverSnap.settings) {
+          setSettings(mergeSiteSettings(sanitizeLegacyMediaUrls(serverSnap.settings)));
+        }
+        if (serverSnap.projects && serverSnap.projects.length > 0) {
+          setProjects(sanitizeLegacyMediaUrls(serverSnap.projects));
+        }
+        if (serverSnap.experience && serverSnap.experience.length > 0) {
+          setExperience(sanitizeLegacyMediaUrls(serverSnap.experience));
+        }
+        if (serverSnap.education && serverSnap.education.length > 0) {
+          setEducation(sanitizeLegacyMediaUrls(serverSnap.education));
+        }
+        if (serverSnap.media) {
+          setMedia(sanitizeLegacyMediaUrls(serverSnap.media));
+        }
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   // Firebase Auth listener + Firestore load + admin-only realtime subscription
   useEffect(() => {
     let active = true;
@@ -462,15 +544,18 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         unsubscribeSnapshot = null;
       }
 
-      const admin = await checkIsAdminUser(user);
+      const firebaseAdmin = await checkIsAdminUser(user);
       if (!active) return;
 
-      setIsAdmin(admin);
-      setAdminUser(admin ? user?.email || 'Admin' : null);
-      if (admin) {
+      firebaseAdminRef.current = firebaseAdmin;
+      const effectiveAdmin = firebaseAdmin || Boolean(studioTokenRef.current);
+      setIsAdmin(effectiveAdmin);
+      if (firebaseAdmin) {
+        setAdminUser(user?.email || 'Admin');
         setPendingVerificationEmail(null);
         safeStorage.setItem(STORAGE_KEYS.AUTH, 'true');
-      } else {
+      } else if (!studioTokenRef.current) {
+        setAdminUser(null);
         if (user && !user.emailVerified && isAdminEmail(user.email)) {
           setPendingVerificationEmail(user.email || null);
         } else {
@@ -480,7 +565,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
       setAuthReady(true);
 
-      const loadRes = await fetchPortfolioFromFirestore(admin);
+      const loadRes = await fetchPortfolioFromFirestore(firebaseAdmin);
       if (!active) return;
 
       setIsFirebaseConnected(loadRes.connected);
@@ -488,9 +573,9 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
       if (loadRes.error) {
         console.warn('Firestore load notice:', loadRes.error);
-        setCloudSaveStatus('error');
-        setCloudSaveError(loadRes.error);
-      } else if (loadRes.hasRemoteData && loadRes.snapshot) {
+        setCloudSaveStatus(serverPersistedRef.current ? 'saved' : 'error');
+        setCloudSaveError(serverPersistedRef.current ? null : loadRes.error);
+      } else if (loadRes.hasRemoteData && loadRes.snapshot && !serverPersistedRef.current) {
         const snap = loadRes.snapshot;
         if (snap.settings) setSettings(mergeSiteSettings(sanitizeLegacyMediaUrls(snap.settings)));
         if (snap.projects && snap.projects.length > 0) {
@@ -509,11 +594,12 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setCloudSaveStatus('saved');
         setCloudSaveError(null);
       } else {
-        setCloudSaveStatus('idle');
+        setCloudSaveStatus(serverPersistedRef.current ? 'saved' : 'idle');
         setCloudSaveError(null);
       }
 
-      // Auto-migrate Supabase data to Firebase Firestore on first authenticated admin session
+      // Auto-migrate Supabase data to Firebase Firestore on first authenticated Firebase admin session
+      const admin = firebaseAdmin;
       if (
         admin &&
         loadRes.connected &&
@@ -587,7 +673,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return {
           success: false,
           count: 0,
-          message: 'Sign in as Portfolio Admin before syncing to Firebase.'
+          message: 'Sign in as Portfolio Admin before saving portfolio changes.'
         };
       }
 
@@ -602,12 +688,37 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           education,
           media
         };
-        const res = await saveFullPortfolioToFirestore(snapshot, options);
-        if (!res.success) {
-          throw new Error(res.error || 'Firestore save failed.');
+
+        let savedSomewhere = false;
+        let savedToFirestore = false;
+        let lastError: string | undefined;
+
+        if (studioTokenRef.current) {
+          const serverRes = await savePortfolioToStudioServer(snapshot, studioTokenRef.current);
+          if (serverRes.success) {
+            savedSomewhere = true;
+            serverPersistedRef.current = true;
+          } else {
+            lastError = serverRes.error;
+          }
         }
-        setIsFirebaseConnected(true);
-        if (options?.markMigrated) setIsMigratedToFirebase(true);
+
+        if (firebaseAdminRef.current) {
+          const res = await saveFullPortfolioToFirestore(snapshot, options);
+          if (res.success) {
+            savedSomewhere = true;
+            savedToFirestore = true;
+            setIsFirebaseConnected(true);
+            if (options?.markMigrated) setIsMigratedToFirebase(true);
+          } else if (!savedSomewhere) {
+            lastError = res.error || 'Firestore save failed.';
+          }
+        }
+
+        if (!savedSomewhere) {
+          throw new Error(lastError || 'Portfolio save failed.');
+        }
+
         if (versionAtSave === localChangeVersion.current) {
           hasUnsavedChanges.current = false;
           setCloudSaveStatus('saved');
@@ -617,7 +728,9 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return {
           success: true,
           count: projects.length,
-          message: `Portfolio saved to Firebase Firestore (${projects.length} projects synced).`
+          message: savedToFirestore
+            ? `Portfolio saved (${projects.length} projects synced to Studio server & Firebase Firestore).`
+            : `Portfolio saved (${projects.length} projects synced to Studio server).`
         };
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : 'Unknown error';
@@ -644,7 +757,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if (!isAdmin) {
       return {
         success: false,
-        message: 'Sign in as Portfolio Admin to push migrated data to Firestore.'
+        message: 'Sign in as Portfolio Admin to push migrated data.'
       };
     }
     const migrated: PortfolioSnapshot = {
@@ -658,12 +771,12 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if (res.success) {
       return {
         success: true,
-        message: `Migrated ${initialProjects.length} projects, ${initialExperience.length} experience, ${initialEducation.length} education, and ${initialMediaAssets.length} media assets to Firebase Firestore.`
+        message: `Synced ${initialProjects.length} projects, ${initialExperience.length} experience, ${initialEducation.length} education, and ${initialMediaAssets.length} media assets.`
       };
     }
     return {
       success: false,
-      message: res.error || 'Migration to Firebase Firestore failed.'
+      message: res.error || 'Migration sync failed.'
     };
   }, [isAdmin]);
 
@@ -707,76 +820,128 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     );
   };
 
+  const applyServerSnapshotAfterAuth = async (token: string) => {
+    const serverSnap = await fetchPortfolioFromStudioServer(token);
+    if (!serverSnap) return;
+    if (serverSnap.persisted) serverPersistedRef.current = true;
+    if (serverSnap.settings) {
+      setSettings(mergeSiteSettings(sanitizeLegacyMediaUrls(serverSnap.settings)));
+    }
+    if (serverSnap.projects && serverSnap.projects.length > 0) {
+      setProjects(sanitizeLegacyMediaUrls(serverSnap.projects));
+    }
+    if (serverSnap.experience && serverSnap.experience.length > 0) {
+      setExperience(sanitizeLegacyMediaUrls(serverSnap.experience));
+    }
+    if (serverSnap.education && serverSnap.education.length > 0) {
+      setEducation(sanitizeLegacyMediaUrls(serverSnap.education));
+    }
+    if (serverSnap.media) {
+      setMedia(sanitizeLegacyMediaUrls(serverSnap.media));
+    }
+    hasUnsavedChanges.current = false;
+    setCloudSaveStatus('saved');
+    setCloudSaveError(null);
+  };
+
+  const claimAdminPassword = async (
+    email: string,
+    password: string
+  ): Promise<{ success: boolean; error?: string }> => {
+    const normalizedEmail = email.trim().toLowerCase();
+    const res = await claimStudioAdmin(normalizedEmail, password);
+    if (!res.success || !res.token) {
+      return { success: false, error: res.error || 'Could not set admin password.' };
+    }
+
+    studioTokenRef.current = res.token;
+    setStudioAuthMode('claimed');
+    setPendingVerificationEmail(null);
+    setIsAdmin(true);
+    setAdminUser(res.email || normalizedEmail);
+    safeStorage.setItem(STORAGE_KEYS.AUTH, 'true');
+    await applyServerSnapshotAfterAuth(res.token);
+    return { success: true };
+  };
+
   const loginWithEmailPassword = async (
     email: string,
     password: string
   ): Promise<{
     success: boolean;
+    claimRequired?: boolean;
     needsVerification?: boolean;
-    providerDisabled?: boolean;
     error?: string;
   }> => {
     const normalizedEmail = email.trim().toLowerCase();
     if (!normalizedEmail || !password) {
       return { success: false, error: 'Enter both your email address and password.' };
     }
-    try {
-      const cred = await signInWithEmailAndPassword(auth, normalizedEmail, password);
-      const allowed = await checkIsAdminUser(cred.user);
-      if (allowed) {
-        setPendingVerificationEmail(null);
-        return { success: true };
-      }
 
-      if (!cred.user.emailVerified && isAdminEmail(cred.user.email)) {
-        setPendingVerificationEmail(cred.user.email || normalizedEmail);
-        return {
-          success: false,
-          needsVerification: true,
-          error: 'Verify your email address via the link sent to your inbox to unlock the admin studio.'
-        };
-      }
-
-      const signedEmail = cred.user?.email || normalizedEmail;
-      await signOut(auth);
+    // Primary authentication against Studio Server (works without Firebase Email/Password provider)
+    const serverAuth = await loginStudioAdmin(normalizedEmail, password);
+    if (serverAuth.success && serverAuth.token) {
+      studioTokenRef.current = serverAuth.token;
       setPendingVerificationEmail(null);
+      setIsAdmin(true);
+      setAdminUser(serverAuth.email || normalizedEmail);
+      safeStorage.setItem(STORAGE_KEYS.AUTH, 'true');
+      await applyServerSnapshotAfterAuth(serverAuth.token);
+
+      // Best-effort silent Firebase Auth sync if Email/Password is also enabled in Firebase Console
+      try {
+        const fbCred = await signInWithEmailAndPassword(auth, normalizedEmail, password);
+        if (await checkIsAdminUser(fbCred.user)) {
+          firebaseAdminRef.current = true;
+        }
+      } catch {
+        // Ignore when Firebase Email/Password provider is disabled
+      }
+
+      return { success: true };
+    }
+
+    if (serverAuth.claimRequired) {
+      setStudioAuthMode('claim_required');
       return {
         success: false,
-        error: `Account (${signedEmail}) is not authorized as a portfolio administrator.`
+        claimRequired: true,
+        error: serverAuth.error
       };
-    } catch (error) {
-      if (isProviderDisabledError(error)) {
-        return {
-          success: false,
-          providerDisabled: true,
-          error:
-            'Email/Password sign-in is disabled on this Firebase project. Enable the Email/Password provider in Firebase Console first.'
-        };
-      }
-      const code = (error as { code?: string })?.code;
-      if (
-        code === 'auth/invalid-credential' ||
-        code === 'auth/wrong-password' ||
-        code === 'auth/user-not-found'
-      ) {
-        return {
-          success: false,
-          error:
-            'Invalid email or password. Use "Create Admin Login" for first-time setup or "Forgot / Set password" if the email already exists.'
-        };
-      }
-      if (code === 'auth/invalid-email') {
-        return { success: false, error: 'Enter a valid email address.' };
-      }
-      if (code === 'auth/too-many-requests') {
-        return {
-          success: false,
-          error: 'Too many failed sign-in attempts. Wait a moment or reset your password.'
-        };
-      }
-      const message = error instanceof Error ? error.message : 'Email sign-in failed.';
-      return { success: false, error: message };
     }
+
+    // Fallback to Firebase Auth if server route is unavailable (e.g. pure static hosting)
+    if (serverAuth.error === 'Unable to reach the portfolio server.') {
+      try {
+        const cred = await signInWithEmailAndPassword(auth, normalizedEmail, password);
+        const allowed = await checkIsAdminUser(cred.user);
+        if (allowed) {
+          firebaseAdminRef.current = true;
+          setPendingVerificationEmail(null);
+          return { success: true };
+        }
+        if (!cred.user.emailVerified && isAdminEmail(cred.user.email)) {
+          setPendingVerificationEmail(cred.user.email || normalizedEmail);
+          return {
+            success: false,
+            needsVerification: true,
+            error: 'Verify your email address via the link sent to your inbox to unlock the admin studio.'
+          };
+        }
+        await signOut(auth);
+        return {
+          success: false,
+          error: `Account (${cred.user?.email || normalizedEmail}) is not authorized as a portfolio administrator.`
+        };
+      } catch {
+        return { success: false, error: 'Unable to sign in. Check your email and password.' };
+      }
+    }
+
+    return {
+      success: false,
+      error: serverAuth.error || 'Invalid admin email or password.'
+    };
   };
 
   const registerAdminWithEmailPassword = async (
@@ -933,6 +1098,9 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     } catch {
       // Ignore signOut errors
     }
+    studioTokenRef.current = null;
+    firebaseAdminRef.current = false;
+    setStudioAuthToken(null);
     setCloudSaveStatus('idle');
     setCloudSaveError(null);
     setPendingVerificationEmail(null);
@@ -1381,8 +1549,14 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     };
 
     if (!otherAssetSharesUrl && targetUrl) {
-      const storageRes = await deleteMediaFromFirebase([targetUrl]);
-      storageError = storageRes.error;
+      if (studioTokenRef.current) {
+        const serverDel = await deleteMediaFromStudioServer([targetUrl], studioTokenRef.current);
+        if (serverDel.error) storageError = serverDel.error;
+      }
+      if (firebaseAdminRef.current) {
+        const storageRes = await deleteMediaFromFirebase([targetUrl]);
+        if (storageRes.error && !storageError) storageError = storageRes.error;
+      }
       unlinked = stripMediaUrlsFromPortfolio(
         new Set([targetUrl]),
         unlinked,
@@ -1461,7 +1635,9 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         syncAllToFirebase,
         seedMigratedDataToFirebase,
         saveProjectsNow,
+        studioAuthMode,
         pendingVerificationEmail,
+        claimAdminPassword,
         loginWithEmailPassword,
         registerAdminWithEmailPassword,
         resendVerificationEmail,

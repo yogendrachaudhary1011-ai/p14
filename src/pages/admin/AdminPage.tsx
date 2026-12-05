@@ -7,11 +7,18 @@ import { BufferedTextInput, BufferedTextarea } from '../../components/admin/Buff
 import { SiteCopyEditor } from '../../components/admin/SiteCopyEditor';
 import { MediaUploadField } from '../../components/admin/MediaUploadField';
 import { MediaPreview } from '../../components/MediaPreview';
+import { auth } from '../../firebase';
 import {
   uploadMediaToFirebase,
   fetchVisitorLogsFromFirestore,
   clearVisitorLogsInFirestore
 } from '../../utils/firebaseService';
+import {
+  getStudioAuthToken,
+  uploadMediaToStudioServer,
+  fetchVisitorLogsFromStudioServer,
+  clearVisitorLogsInStudioServer
+} from '../../utils/studioServerService';
 import { findMediaUrlUsages } from '../../utils/mediaLifecycle';
 import { getLocalVisitorLogs, clearLocalVisitorLogs } from '../../utils/visitorTracking';
 import { inferMediaMimeType, compressAndOptimizeImage, isThumbnailLabelOrName } from '../../utils/media';
@@ -122,12 +129,12 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
     syncAllToFirebase,
     seedMigratedDataToFirebase,
     saveProjectsNow,
+    studioAuthMode,
     pendingVerificationEmail,
+    claimAdminPassword,
     loginWithEmailPassword,
-    registerAdminWithEmailPassword,
     resendVerificationEmail,
     refreshAdminVerification,
-    sendAdminPasswordReset,
     logout,
     updateSettings,
     replaceSettingMedia,
@@ -157,15 +164,13 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
   >('overview');
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
-  // Login state (Firebase Email & Password Auth)
-  const [authMode, setAuthMode] = useState<'signin' | 'setup'>('signin');
+  // Login state (Studio Email & Password Auth)
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [loginConfirmPassword, setLoginConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loginError, setLoginError] = useState('');
   const [loginNotice, setLoginNotice] = useState('');
-  const [providerDisabled, setProviderDisabled] = useState(false);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
 
   // Confirmation dialog modal state
@@ -258,41 +263,61 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
   const getCertificatesForExperience = (item: ExperienceItem) =>
     item.certificates ?? (item.id === (experience.find((entry) => entry.visible) ?? experience[0])?.id ? settings.certificates ?? [] : []);
 
+  const studioSessionActive = Boolean(getStudioAuthToken());
+
+  const uploadAdminAsset = async (file: File): Promise<{ url: string | null; error?: string }> => {
+    const studioToken = getStudioAuthToken();
+    if (studioToken) {
+      return uploadMediaToStudioServer(file, studioToken);
+    }
+    return uploadMediaToFirebase(file);
+  };
+
   const cloudStatusLabel = useMemo(() => {
-    if (cloudSaveStatus === 'saving') return 'Saving to Firebase…';
+    if (cloudSaveStatus === 'saving') return 'Saving changes…';
     if (cloudSaveStatus === 'unsaved') return 'Unsaved changes';
-    if (cloudSaveStatus === 'error') return 'Cloud save failed';
-    if (cloudSaveStatus === 'saved') return 'Saved to Firebase';
+    if (cloudSaveStatus === 'error') return 'Save failed';
+    if (cloudSaveStatus === 'saved') {
+      return isFirebaseConnected && !studioSessionActive ? 'Saved to Firebase' : 'Saved';
+    }
+    if (studioSessionActive) {
+      return isFirebaseConnected ? 'Studio + Firestore' : 'Studio Connected';
+    }
     if (isFirebaseConnected) {
       return isAdmin ? 'Firebase connected' : 'Firebase read-only';
     }
     return 'Local persistence active';
-  }, [cloudSaveStatus, isFirebaseConnected, isAdmin]);
+  }, [cloudSaveStatus, isFirebaseConnected, isAdmin, studioSessionActive]);
 
   const handleCopy = (text: string, id: string) => {
     navigator.clipboard?.writeText(text);
     setCopiedId(id);
     setTimeout(() => setCopiedId(null), 2000);
   };
- 
+
   const handleEmailAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isLoggingIn) return;
     setLoginError('');
     setLoginNotice('');
-    setProviderDisabled(false);
 
-    if (authMode === 'setup' && loginPassword !== loginConfirmPassword) {
-      setLoginError('Passwords do not match.');
-      return;
+    const isClaimMode = studioAuthMode === 'claim_required';
+    if (isClaimMode) {
+      if (loginPassword.length < 8) {
+        setLoginError('Password must be at least 8 characters long.');
+        return;
+      }
+      if (loginPassword !== loginConfirmPassword) {
+        setLoginError('Passwords do not match.');
+        return;
+      }
     }
 
     setIsLoggingIn(true);
     try {
-      const result =
-        authMode === 'setup'
-          ? await registerAdminWithEmailPassword(loginEmail, loginPassword)
-          : await loginWithEmailPassword(loginEmail, loginPassword);
+      const result = isClaimMode
+        ? await claimAdminPassword(loginEmail, loginPassword)
+        : await loginWithEmailPassword(loginEmail, loginPassword);
 
       if (result.success) {
         setLoginError('');
@@ -300,37 +325,14 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
         setLoginPassword('');
         setLoginConfirmPassword('');
         showNotice('Signed in to Portfolio Studio.');
+      } else if ('claimRequired' in result && result.claimRequired) {
+        setLoginError('');
+        setLoginNotice('First-time setup required. Set your admin password below to unlock the studio.');
+      } else if ('needsVerification' in result && result.needsVerification) {
+        setLoginNotice('Verification email sent. Check your inbox and verify to continue.');
+        setLoginError('');
       } else {
-        if (result.providerDisabled) {
-          setProviderDisabled(true);
-        }
-        if (result.needsVerification) {
-          setLoginNotice('Verification email sent. Check your inbox and verify to continue.');
-          setLoginError('');
-        } else {
-          setLoginError(result.error || 'Authentication failed. Check your email and password.');
-        }
-      }
-    } finally {
-      setIsLoggingIn(false);
-    }
-  };
-
-  const handlePasswordReset = async () => {
-    if (isLoggingIn) return;
-    setIsLoggingIn(true);
-    setLoginError('');
-    setLoginNotice('');
-    setProviderDisabled(false);
-    try {
-      const result = await sendAdminPasswordReset(loginEmail);
-      if (result.success) {
-        setLoginNotice(
-          `Password setup / reset email sent to ${loginEmail.trim().toLowerCase()}. Check your inbox (and spam folder).`
-        );
-      } else {
-        if (result.providerDisabled) setProviderDisabled(true);
-        setLoginError(result.error || 'Could not send password reset email.');
+        setLoginError(result.error || 'Authentication failed. Check your email and password.');
       }
     } finally {
       setIsLoggingIn(false);
@@ -402,40 +404,62 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
     setLoadingVisitors(true);
     setVisitorLoadError(null);
     const localLogs = getLocalVisitorLogs();
-    if (!isFirebaseConnected) {
-      setVisitorLogs(localLogs);
-      setLoadingVisitors(false);
-      return;
+    const studioToken = getStudioAuthToken();
+    const remoteLogs: VisitorLog[] = [];
+    let remoteError: string | null = null;
+
+    if (studioToken) {
+      const serverRes = await fetchVisitorLogsFromStudioServer(studioToken);
+      if (serverRes.error) {
+        remoteError = serverRes.error;
+      } else {
+        remoteLogs.push(...serverRes.logs);
+      }
     }
 
-    const result = await fetchVisitorLogsFromFirestore(150);
-    if (result.error) {
-      setVisitorLoadError(result.error);
-      setVisitorLogs(localLogs);
-    } else {
-      setVisitorLoadError(null);
-      const localBySession = new Map(localLogs.map((item) => [item.sessionId, item]));
-      const merged = result.logs.map((remote) => {
-        const localMatch = localBySession.get(remote.sessionId);
-        if (!localMatch) return remote;
-        return {
-          ...remote,
-          pagesVisited:
-            localMatch.pagesVisited.length > remote.pagesVisited.length
-              ? localMatch.pagesVisited
-              : remote.pagesVisited,
-          activities:
-            localMatch.activities.length > remote.activities.length
-              ? localMatch.activities
-              : remote.activities,
-          lastActiveAt:
-            new Date(localMatch.lastActiveAt).getTime() > new Date(remote.lastActiveAt).getTime()
-              ? localMatch.lastActiveAt
-              : remote.lastActiveAt
-        };
-      });
-      setVisitorLogs(merged);
+    if (isFirebaseConnected && auth.currentUser) {
+      const fbRes = await fetchVisitorLogsFromFirestore(150);
+      if (fbRes.error && remoteLogs.length === 0) {
+        remoteError = remoteError || fbRes.error;
+      } else if (!fbRes.error) {
+        remoteLogs.push(...fbRes.logs);
+      }
     }
+
+    const bySession = new Map<string, VisitorLog>();
+    const mergeRecord = (incoming: VisitorLog) => {
+      const existing = bySession.get(incoming.sessionId);
+      if (!existing) {
+        bySession.set(incoming.sessionId, incoming);
+        return;
+      }
+      bySession.set(incoming.sessionId, {
+        ...existing,
+        ...incoming,
+        pagesVisited:
+          existing.pagesVisited.length > incoming.pagesVisited.length
+            ? existing.pagesVisited
+            : incoming.pagesVisited,
+        activities:
+          existing.activities.length > incoming.activities.length
+            ? existing.activities
+            : incoming.activities,
+        lastActiveAt:
+          new Date(existing.lastActiveAt).getTime() > new Date(incoming.lastActiveAt).getTime()
+            ? existing.lastActiveAt
+            : incoming.lastActiveAt
+      });
+    };
+
+    remoteLogs.forEach(mergeRecord);
+    localLogs.forEach(mergeRecord);
+
+    const merged = Array.from(bySession.values()).sort(
+      (a, b) => new Date(b.lastActiveAt).getTime() - new Date(a.lastActiveAt).getTime()
+    );
+
+    setVisitorLoadError(remoteLogs.length === 0 ? remoteError : null);
+    setVisitorLogs(merged);
     setLoadingVisitors(false);
   };
 
@@ -548,14 +572,15 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
               <LockKeyhole size={14} /> PRIVATE WORKSPACE
             </div>
             <h1>
-              Welcome back<span>.</span>
+              {studioAuthMode === 'claim_required' ? 'Set up admin' : 'Welcome back'}
+              <span>.</span>
             </h1>
             <p className="admin-login-intro">
               {pendingVerificationEmail
-                ? 'Verify your admin email address to finish unlocking Firestore editing and live portfolio updates.'
-                : authMode === 'setup'
-                  ? 'First-time setup for your authorized admin email address. A verification link will be sent to confirm ownership.'
-                  : 'Sign in with your admin email and password to manage case studies, career timeline, and live Firestore settings.'}
+                ? 'Verify your admin email address to finish unlocking editing and live portfolio updates.'
+                : studioAuthMode === 'claim_required'
+                  ? 'First-time setup: enter your authorized admin email and choose a password to unlock the studio.'
+                  : 'Sign in with your admin email and password to manage case studies, career timeline, and portfolio settings.'}
             </p>
 
             {loginError && <div className="admin-login-error">{loginError}</div>}
@@ -563,30 +588,6 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
             {loginNotice && (
               <div className="mb-4 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-200 leading-relaxed">
                 {loginNotice}
-              </div>
-            )}
-
-            {providerDisabled && (
-              <div className="mb-4 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5 text-xs text-amber-100 space-y-2">
-                <div className="font-semibold text-amber-300">
-                  Enable Email/Password in Firebase Console
-                </div>
-                <ol className="list-decimal pl-4 space-y-1 text-amber-100/85 leading-relaxed">
-                  <li>Open Firebase Authentication → Sign-in method.</li>
-                  <li>Add or select <strong>Email/Password</strong>, turn on <strong>Enable</strong>, and save.</li>
-                  <li>Return here and sign in (or switch to <strong>Create Login</strong>).</li>
-                </ol>
-                {firebaseProjectId && (
-                  <a
-                    href={`https://console.firebase.google.com/project/${firebaseProjectId}/authentication/providers`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1.5 text-[11px] font-mono text-amber-300 hover:text-amber-200 underline break-all"
-                  >
-                    Open Firebase Sign-in Providers
-                    <ExternalLink size={11} className="shrink-0" />
-                  </a>
-                )}
               </div>
             )}
 
@@ -637,135 +638,88 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                 </div>
               </div>
             ) : (
-              <>
-                <div className="mb-5 grid grid-cols-2 rounded-lg border border-white/10 bg-[#0d0e14] p-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAuthMode('signin');
-                      setLoginError('');
-                      setLoginNotice('');
-                    }}
-                    className={`rounded-md py-2 text-xs font-semibold transition-colors cursor-pointer ${
-                      authMode === 'signin'
-                        ? 'bg-[#f37021] text-white'
-                        : 'text-zinc-400 hover:text-white'
-                    }`}
-                  >
-                    Sign In
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAuthMode('setup');
-                      setLoginError('');
-                      setLoginNotice('');
-                    }}
-                    className={`rounded-md py-2 text-xs font-semibold transition-colors cursor-pointer ${
-                      authMode === 'setup'
-                        ? 'bg-[#f37021] text-white'
-                        : 'text-zinc-400 hover:text-white'
-                    }`}
-                  >
-                    Create Login
-                  </button>
+              <form className="admin-login-form" onSubmit={(e) => void handleEmailAuthSubmit(e)}>
+                <div>
+                  <label htmlFor="admin-login-email">Admin email</label>
+                  <input
+                    id="admin-login-email"
+                    type="email"
+                    autoComplete="email"
+                    required
+                    value={loginEmail}
+                    onChange={(e) => setLoginEmail(e.target.value)}
+                    placeholder="yogendrachaudhary1011@gmail.com"
+                    className="admin-login-input"
+                  />
                 </div>
 
-                <form className="admin-login-form" onSubmit={(e) => void handleEmailAuthSubmit(e)}>
-                  <div>
-                    <label htmlFor="admin-login-email">Admin email</label>
+                <div>
+                  <label htmlFor="admin-login-password">
+                    {studioAuthMode === 'claim_required' ? 'Choose password' : 'Password'}
+                  </label>
+                  <div className="relative">
                     <input
-                      id="admin-login-email"
-                      type="email"
-                      autoComplete="email"
+                      id="admin-login-password"
+                      type={showPassword ? 'text' : 'password'}
+                      autoComplete={studioAuthMode === 'claim_required' ? 'new-password' : 'current-password'}
                       required
-                      value={loginEmail}
-                      onChange={(e) => setLoginEmail(e.target.value)}
-                      placeholder="yogendrachaudhary1011@gmail.com"
+                      minLength={studioAuthMode === 'claim_required' ? 8 : undefined}
+                      value={loginPassword}
+                      onChange={(e) => setLoginPassword(e.target.value)}
+                      placeholder={studioAuthMode === 'claim_required' ? 'Minimum 8 characters' : 'Enter your password'}
+                      className="admin-login-input pr-10"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white cursor-pointer"
+                    >
+                      {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                    </button>
+                  </div>
+                </div>
+
+                {studioAuthMode === 'claim_required' && (
+                  <div>
+                    <label htmlFor="admin-login-confirm">Confirm password</label>
+                    <input
+                      id="admin-login-confirm"
+                      type={showPassword ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      required
+                      minLength={8}
+                      value={loginConfirmPassword}
+                      onChange={(e) => setLoginConfirmPassword(e.target.value)}
+                      placeholder="Re-enter your password"
                       className="admin-login-input"
                     />
                   </div>
+                )}
 
-                  <div>
-                    <div className="flex items-center justify-between mb-1.5">
-                      <label htmlFor="admin-login-password" style={{ marginBottom: 0 }}>
-                        Password
-                      </label>
-                      {authMode === 'signin' && (
-                        <button
-                          type="button"
-                          onClick={() => void handlePasswordReset()}
-                          disabled={isLoggingIn}
-                          className="text-[11px] text-[#f37021] hover:text-[#ff8a3d] cursor-pointer disabled:opacity-50"
-                        >
-                          Forgot or set password?
-                        </button>
-                      )}
-                    </div>
-                    <div className="relative">
-                      <input
-                        id="admin-login-password"
-                        type={showPassword ? 'text' : 'password'}
-                        autoComplete={authMode === 'signin' ? 'current-password' : 'new-password'}
-                        required
-                        minLength={authMode === 'setup' ? 8 : undefined}
-                        value={loginPassword}
-                        onChange={(e) => setLoginPassword(e.target.value)}
-                        placeholder={authMode === 'setup' ? 'Minimum 8 characters' : 'Enter your password'}
-                        className="admin-login-input pr-10"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowPassword((prev) => !prev)}
-                        aria-label={showPassword ? 'Hide password' : 'Show password'}
-                        className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white cursor-pointer"
-                      >
-                        {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
-                      </button>
-                    </div>
-                  </div>
-
-                  {authMode === 'setup' && (
-                    <div>
-                      <label htmlFor="admin-login-confirm">Confirm password</label>
-                      <input
-                        id="admin-login-confirm"
-                        type={showPassword ? 'text' : 'password'}
-                        autoComplete="new-password"
-                        required
-                        minLength={8}
-                        value={loginConfirmPassword}
-                        onChange={(e) => setLoginConfirmPassword(e.target.value)}
-                        placeholder="Re-enter your password"
-                        className="admin-login-input"
-                      />
-                    </div>
-                  )}
-
-                  <button
-                    type="submit"
-                    disabled={isLoggingIn}
-                    className="admin-login-submit cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                  >
-                    {isLoggingIn ? (
+                <button
+                  type="submit"
+                  disabled={isLoggingIn}
+                  className="admin-login-submit cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {isLoggingIn ? (
+                    <span>
+                      {studioAuthMode === 'claim_required' ? 'Saving password…' : 'Signing in…'}
+                    </span>
+                  ) : (
+                    <>
                       <span>
-                        {authMode === 'setup' ? 'Creating admin login…' : 'Signing in…'}
+                        {studioAuthMode === 'claim_required' ? 'Set Password & Open Studio' : 'Sign in to Studio'}
                       </span>
-                    ) : (
-                      <>
-                        <span>
-                          {authMode === 'setup' ? 'Create Admin Login' : 'Sign in to Studio'}
-                        </span>
-                        <ArrowUpRight size={17} />
-                      </>
-                    )}
-                  </button>
+                      <ArrowUpRight size={17} />
+                    </>
+                  )}
+                </button>
 
-                  <p className="text-[11px] text-zinc-500 text-center pt-1">
-                    Protected by Firebase Authentication &amp; Firestore Security Rules
-                  </p>
-                </form>
-              </>
+                <p className="text-[11px] text-zinc-500 text-center pt-1">
+                  Protected by server-side password verification &amp; encrypted session tokens
+                </p>
+              </form>
             )}
 
             <div className="admin-login-footer">
@@ -943,12 +897,12 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
               <i /> {cloudStatusLabel}
             </span>
             {isAdmin && (
-              <button type="button" disabled={syncingFirebase || !isFirebaseConnected} onClick={async () => {
+              <button type="button" disabled={syncingFirebase} onClick={async () => {
                 setSyncingFirebase(true);
                 const result = await syncAllToFirebase({ markMigrated: true });
                 setSyncingFirebase(false);
-                showNotice(result.success ? 'All changes saved to Firebase.' : result.message);
-              }} className="admin-save-changes-button" title={cloudSaveError || 'Save all pending changes to Firebase Firestore'}>
+                showNotice(result.success ? 'All changes saved.' : result.message);
+              }} className="admin-save-changes-button" title={cloudSaveError || 'Save all pending portfolio changes'}>
                 <CheckCircle2 size={14} /> {syncingFirebase ? 'Saving…' : 'Save Changes'}
               </button>
             )}
@@ -1069,19 +1023,33 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                   </span>
                   <RefreshCw
                     size={16}
-                    className={isFirebaseConnected ? 'text-emerald-400' : 'text-amber-400'}
+                    className={studioSessionActive || isFirebaseConnected ? 'text-emerald-400' : 'text-amber-400'}
                   />
                 </div>
                 <div className="text-sm font-bold text-white mt-3 flex items-center gap-2">
                   <span
                     className={`w-2.5 h-2.5 rounded-full ${
-                      isFirebaseConnected ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'
+                      studioSessionActive || isFirebaseConnected ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'
                     }`}
                   />
-                  <span className="truncate">{isFirebaseConnected ? 'Firebase Connected' : 'Local Storage Mode'}</span>
+                  <span className="truncate">
+                    {studioSessionActive && isFirebaseConnected
+                      ? 'Studio + Firestore Ready'
+                      : studioSessionActive
+                        ? 'Studio Server Connected'
+                        : isFirebaseConnected
+                          ? 'Firebase Connected'
+                          : 'Local Storage Mode'}
+                  </span>
                 </div>
                 <div className="text-xs text-zinc-400 mt-1 flex items-center justify-between">
-                  <span>{isFirebaseConnected ? 'Cloud Firestore live sync' : 'Connecting Firestore'}</span>
+                  <span>
+                    {studioSessionActive
+                      ? 'Server persistence active'
+                      : isFirebaseConnected
+                        ? 'Cloud Firestore live sync'
+                        : 'Connecting database'}
+                  </span>
                   <span className="text-zinc-500 group-hover:text-white transition-colors">Settings →</span>
                 </div>
               </div>
@@ -1222,12 +1190,12 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                   const { file: optimizedFile, dataUrl } = await compressAndOptimizeImage(file, { isThumbnail });
                   if (isAdmin) {
                     try {
-                      const result = await uploadMediaToFirebase(optimizedFile);
+                      const result = await uploadAdminAsset(optimizedFile);
                       if (result.url) {
                         return addMedia(file.name.replace(/\.[^.]+$/, ''), result.url, optimizedFile.type || inferMediaMimeType(file.name), optimizedFile.size);
                       }
                     } catch (e) {
-                      console.warn('Firebase media upload failed, fallback to optimized local data URI:', e);
+                      console.warn('Media upload failed, fallback to optimized local data URI:', e);
                     }
                   }
                   if (dataUrl) {
@@ -1250,7 +1218,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                   const result = await saveProjectsNow(nextProjects, removedUrls);
                   if (!result.success) {
                     if (createdProject) await deleteProject(createdProject.id);
-                    throw new Error(result.error || 'Could not save the case study to Firebase Firestore.');
+                    throw new Error(result.error || 'Could not save the case study.');
                   }
                   const deletedCount = result.deletedMediaCount || 0;
                   const cleanupMsg =
@@ -1259,7 +1227,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                       : '';
                   const warningMsg = result.error ? ` (${result.error})` : '';
                   showNotice(
-                    `${data.status === 'published' ? 'Published' : 'Saved draft'}: "${data.title || editingProject?.title || ''}". Saved to Firebase.${cleanupMsg}${warningMsg}`
+                    `${data.status === 'published' ? 'Published' : 'Saved draft'}: "${data.title || editingProject?.title || ''}".${cleanupMsg}${warningMsg}`
                   );
                   setIsCreatingProject(false);
                   setEditingProject(null);
@@ -1683,7 +1651,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                   landingSlot="id-card"
                   onUploadMedia={async (file) => {
                     if (!isAdmin) throw new Error('Sign in as Admin before uploading media.');
-                    const result = await uploadMediaToFirebase(file);
+                    const result = await uploadAdminAsset(file);
                     if (!result.url) throw new Error(result.error || 'Image upload failed.');
                     return addMedia(file.name.replace(/\.[^.]+$/, '') || file.name, result.url, file.type, file.size);
                   }}
@@ -1751,7 +1719,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                             }
                           }
                           setAboutVideoProgress(null);
-                          const result = await uploadMediaToFirebase(uploadFile);
+                          const result = await uploadAdminAsset(uploadFile);
                           if (!result.url) throw new Error(result.error || 'Video upload failed.');
                           const replaceRes = await replaceSettingMedia('aboutVideo', result.url, {
                             name: uploadFile.name.replace(/\.[^.]+$/, '') || uploadFile.name,
@@ -1961,7 +1929,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                       }
                       setUploadingResume(true);
                       try {
-                        const result = await uploadMediaToFirebase(file);
+                        const result = await uploadAdminAsset(file);
                         if (!result.url) throw new Error(result.error || 'Resume upload failed.');
                         const saved = await saveResumeUpload(result.url, file.name, file.size);
                         if (!saved.success) throw new Error(saved.error || 'The uploaded PDF could not be saved as the current resume.');
@@ -2384,7 +2352,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                                     if (!(file.type === 'application/pdf' || file.type.startsWith('image/'))) {
                                       throw new Error('choose an image or PDF');
                                     }
-                                    const result = await uploadMediaToFirebase(file);
+                                    const result = await uploadAdminAsset(file);
                                     if (!result.url) {
                                       throw new Error(result.error || 'upload failed');
                                     }
@@ -2795,7 +2763,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                     files.map(async (file) => {
                       const isThumbnail = isThumbnailLabelOrName(file.name);
                       const { file: optimizedFile, dataUrl } = await compressAndOptimizeImage(file, { isThumbnail });
-                      const result = await uploadMediaToFirebase(optimizedFile);
+                      const result = await uploadAdminAsset(optimizedFile);
                       const displayName = file.name.replace(/\.[^.]+$/, '') || file.name;
                       if (result.url) {
                         return { displayName, url: result.url, mimeType: optimizedFile.type, size: optimizedFile.size };
@@ -2818,7 +2786,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                   });
                   setUploadingMedia(false);
                   if (uploaded && !failures.length) {
-                    showNotice(`Uploaded ${uploaded} ${uploaded === 1 ? 'file' : 'files'} to Firebase.`);
+                    showNotice(`Uploaded ${uploaded} ${uploaded === 1 ? 'file' : 'files'}.`);
                   } else if (uploaded) {
                     showNotice(`Uploaded ${uploaded}; failed: ${failures.join(' · ')}`);
                   } else {
@@ -2833,7 +2801,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                 className="shrink-0 px-4 py-2.5 bg-[#f37021] hover:bg-[#ff7e33] text-white rounded-lg text-xs sm:text-sm font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
               >
                 <Upload size={15} />
-                <span>{uploadingMedia ? 'Uploading to Firebase…' : 'Choose files'}</span>
+                <span>{uploadingMedia ? 'Uploading…' : 'Choose files'}</span>
               </button>
             </div>
 
@@ -3108,7 +3076,16 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                         confirmLabel: 'Clear Logs',
                         onConfirm: async () => {
                           clearLocalVisitorLogs();
-                          if (isFirebaseConnected) {
+                          const studioToken = getStudioAuthToken();
+                          if (studioToken) {
+                            const srv = await clearVisitorLogsInStudioServer(studioToken);
+                            if (!srv.success && srv.error) {
+                              showNotice(`Local logs cleared; server delete failed: ${srv.error}`);
+                              setConfirmDialog(null);
+                              return;
+                            }
+                          }
+                          if (isFirebaseConnected && auth.currentUser) {
                             const res = await clearVisitorLogsInFirestore();
                             if (!res.success && res.error) {
                               showNotice(`Local logs cleared; cloud delete failed: ${res.error}`);

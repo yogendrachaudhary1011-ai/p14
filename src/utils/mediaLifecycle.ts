@@ -10,6 +10,7 @@ export function isManagedUploadUrl(url?: string | null): boolean {
   if (!url || typeof url !== 'string') return false;
   const trimmed = url.trim();
   if (!trimmed) return false;
+  if (trimmed.startsWith('/uploads/')) return true;
   if (extractFirebaseStoragePathFromUrl(trimmed) !== null) return true;
   if (trimmed.startsWith('data:')) return true;
   return false;

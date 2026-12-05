@@ -1,5 +1,6 @@
 import { VisitorActivity, VisitorLog, VisitorPageVisit } from '../types';
 import { upsertVisitorSessionInFirestore } from './firebaseService';
+import { upsertVisitorToStudioServer } from './studioServerService';
 import { safeStorage } from './storage';
 
 const VISITOR_LOGS_STORAGE_KEY = 'yc_portfolio_visitor_logs_v1';
@@ -318,6 +319,7 @@ async function ensureSession(initialPath: string): Promise<VisitorLog> {
 
 async function syncSessionToFirestore(): Promise<void> {
   if (!activeSession) return;
+  void upsertVisitorToStudioServer(activeSession);
   let hasCreated = false;
   try {
     hasCreated = window.sessionStorage?.getItem(SESSION_FIRESTORE_CREATED_KEY) === '1';
