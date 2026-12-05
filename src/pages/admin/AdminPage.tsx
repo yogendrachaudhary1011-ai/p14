@@ -581,11 +581,9 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
               <span>.</span>
             </h1>
             <p className="admin-login-intro">
-              {pendingVerificationEmail
-                ? 'Verify your admin email address to finish unlocking editing and live portfolio updates.'
-                : studioAuthMode === 'claim_required'
-                  ? 'Choose a password below to unlock your portfolio studio.'
-                  : 'Enter your password below to open your portfolio studio.'}
+              {studioAuthMode === 'claim_required'
+                ? 'Choose a password below to unlock your portfolio studio.'
+                : 'Enter your password below to open your portfolio studio.'}
             </p>
 
             {loginError && <div className="admin-login-error">{loginError}</div>}
@@ -596,54 +594,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
               </div>
             )}
 
-            {pendingVerificationEmail ? (
-              <div className="admin-login-form">
-                <div className="rounded-xl border border-white/10 bg-[#0d0e14] p-3.5 text-xs text-zinc-300 space-y-1">
-                  <div className="flex items-center gap-2 font-semibold text-white">
-                    <Mail size={14} className="text-[#f37021]" />
-                    <span>Verification required</span>
-                  </div>
-                  <p className="text-zinc-400 leading-relaxed">
-                    Signed in as <strong className="text-zinc-200">{pendingVerificationEmail}</strong>.
-                    Click the verification link in your inbox, then continue below.
-                  </p>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => void handleCheckVerification()}
-                  disabled={isLoggingIn}
-                  className="admin-login-submit cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  <span>{isLoggingIn ? 'Checking status…' : "I've verified my email — Continue"}</span>
-                  <ArrowUpRight size={17} />
-                </button>
-
-                <div className="flex items-center justify-between gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => void handleResendVerification()}
-                    disabled={isLoggingIn}
-                    className="text-xs text-zinc-300 hover:text-white underline cursor-pointer disabled:opacity-50"
-                  >
-                    Resend verification email
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setLoginError('');
-                      setLoginNotice('');
-                      void logout();
-                    }}
-                    disabled={isLoggingIn}
-                    className="text-xs text-zinc-400 hover:text-red-300 cursor-pointer disabled:opacity-50"
-                  >
-                    Use another account
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <form className="admin-login-form" onSubmit={(e) => void handleEmailAuthSubmit(e)}>
+            <form className="admin-login-form" onSubmit={(e) => void handleEmailAuthSubmit(e)}>
                 <div>
                   <label htmlFor="admin-login-email">Admin email</label>
                   <input
@@ -730,7 +681,6 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                     : 'Stays signed in automatically across page reloads'}
                 </p>
               </form>
-            )}
 
             <div className="admin-login-footer">
               <button onClick={() => onNavigate('/')} className="admin-back-link cursor-pointer">

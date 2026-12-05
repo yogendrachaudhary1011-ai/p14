@@ -225,6 +225,7 @@ function setSessionCookie(req: Request, res: Response, token: string): void {
     httpOnly: true,
     sameSite: https ? 'none' : 'lax',
     secure: https,
+    partitioned: https,
     maxAge: TOKEN_TTL_MS,
     path: '/'
   });
@@ -236,6 +237,7 @@ function clearSessionCookie(req: Request, res: Response): void {
     httpOnly: true,
     sameSite: https ? 'none' : 'lax',
     secure: https,
+    partitioned: https,
     path: '/'
   });
 }
@@ -495,11 +497,14 @@ async function startServer(): Promise<void> {
     const envPassword = getEnvAdminPassword();
 
     if (envPassword) {
-      const emailOk = isAllowedAdminEmail(email);
-      const passOk = timingSafeSecretCompare(password, envPassword);
-      if (!emailOk || !passOk) {
+      if (!isAllowedAdminEmail(email)) {
         recordFailedLogin(clientKey);
-        res.status(401).json({ error: 'Invalid admin email or password.' });
+        res.status(403).json({ error: 'This email is not authorized for admin access.' });
+        return;
+      }
+      if (!timingSafeSecretCompare(password, envPassword)) {
+        recordFailedLogin(clientKey);
+        res.status(401).json({ error: 'Incorrect password.' });
         return;
       }
       clearFailedLogins(clientKey);
@@ -519,10 +524,15 @@ async function startServer(): Promise<void> {
     }
 
     const emailMatch = email === stored.email || (isAllowedAdminEmail(email) && email === stored.email);
-    const passwordMatch = await bcrypt.compare(password, stored.passwordHash);
-    if (!emailMatch || !passwordMatch) {
+    if (!emailMatch) {
       recordFailedLogin(clientKey);
-      res.status(401).json({ error: 'Invalid admin email or password.' });
+      res.status(403).json({ error: 'This email is not authorized for admin access.' });
+      return;
+    }
+    const passwordMatch = await bcrypt.compare(password, stored.passwordHash);
+    if (!passwordMatch) {
+      recordFailedLogin(clientKey);
+      res.status(401).json({ error: 'Incorrect password.' });
       return;
     }
 
