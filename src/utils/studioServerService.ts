@@ -35,7 +35,7 @@ export async function fetchStudioAuthStatus(): Promise<{
   configured: boolean;
 } | null> {
   try {
-    const res = await fetch('/api/admin/auth/status');
+    const res = await fetch('/api/admin/auth/status', { credentials: 'same-origin' });
     if (!res.ok) return null;
     const data = (await res.json()) as {
       mode?: Exclude<StudioAuthMode, 'loading'>;
@@ -54,13 +54,55 @@ export async function fetchStudioAuthStatus(): Promise<{
   }
 }
 
+export async function fetchStudioSession(): Promise<{
+  authenticated: boolean;
+  email?: string;
+  token?: string;
+}> {
+  try {
+    const res = await fetch('/api/admin/auth/session', { credentials: 'same-origin' });
+    if (!res.ok) return { authenticated: false };
+    const data = (await res.json()) as {
+      authenticated?: boolean;
+      email?: string;
+      token?: string;
+    };
+    if (data.authenticated && data.token) {
+      setStudioAuthToken(data.token);
+      return { authenticated: true, email: data.email, token: data.token };
+    }
+    return { authenticated: false };
+  } catch {
+    return { authenticated: false };
+  }
+}
+
+export async function logoutStudioAdmin(): Promise<void> {
+  setStudioAuthToken(null);
+  try {
+    await fetch('/api/admin/auth/logout', {
+      method: 'POST',
+      credentials: 'same-origin'
+    });
+  } catch {
+    // Ignore transient network errors on logout
+  }
+}
+
 export async function claimStudioAdmin(
   email: string,
   password: string
-): Promise<{ success: boolean; token?: string; email?: string; error?: string }> {
+): Promise<{
+  success: boolean;
+  token?: string;
+  email?: string;
+  alreadyConfigured?: boolean;
+  error?: string;
+}> {
   try {
     const res = await fetch('/api/admin/auth/claim', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email, password })
     });
@@ -71,7 +113,11 @@ export async function claimStudioAdmin(
       error?: string;
     };
     if (!res.ok || !data.token) {
-      return { success: false, error: data.error || 'Could not set up admin login.' };
+      return {
+        success: false,
+        alreadyConfigured: res.status === 409,
+        error: data.error || 'Could not set up admin login.'
+      };
     }
     setStudioAuthToken(data.token);
     return { success: true, token: data.token, email: data.email };
@@ -93,6 +139,7 @@ export async function loginStudioAdmin(
   try {
     const res = await fetch('/api/admin/auth/login', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email, password })
     });
@@ -123,7 +170,7 @@ export async function fetchPortfolioFromStudioServer(
   try {
     const headers: Record<string, string> = {};
     if (token) headers.Authorization = `Bearer ${token}`;
-    const res = await fetch('/api/portfolio', { headers });
+    const res = await fetch('/api/portfolio', { headers, credentials: 'same-origin' });
     if (!res.ok) return null;
     const data = (await res.json()) as Partial<StudioPortfolioPayload>;
     if (!data || !data.settings || !Array.isArray(data.projects)) return null;
@@ -148,6 +195,7 @@ export async function savePortfolioToStudioServer(
   try {
     const res = await fetch('/api/portfolio', {
       method: 'PUT',
+      credentials: 'same-origin',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`
@@ -179,6 +227,7 @@ export async function uploadMediaToStudioServer(
     formData.append('file', file);
     const res = await fetch('/api/admin/upload', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: { Authorization: `Bearer ${token}` },
       body: formData
     });
@@ -201,6 +250,7 @@ export async function deleteMediaFromStudioServer(
   try {
     const res = await fetch('/api/admin/upload', {
       method: 'DELETE',
+      credentials: 'same-origin',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`
@@ -234,6 +284,7 @@ export async function fetchVisitorLogsFromStudioServer(
 ): Promise<{ logs: VisitorLog[]; error?: string }> {
   try {
     const res = await fetch('/api/visitors', {
+      credentials: 'same-origin',
       headers: { Authorization: `Bearer ${token}` }
     });
     const data = (await res.json()) as { logs?: VisitorLog[]; error?: string };
@@ -252,6 +303,7 @@ export async function clearVisitorLogsInStudioServer(
   try {
     const res = await fetch('/api/visitors', {
       method: 'DELETE',
+      credentials: 'same-origin',
       headers: { Authorization: `Bearer ${token}` }
     });
     const data = (await res.json()) as { success?: boolean; error?: string };

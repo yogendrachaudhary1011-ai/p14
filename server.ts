@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import bcrypt from 'bcryptjs';
+import cookieParser from 'cookie-parser';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import multer from 'multer';
@@ -14,8 +15,10 @@ const UPLOADS_DIR = path.resolve(ROOT_DIR, 'public', 'uploads');
 const ADMIN_AUTH_FILE = path.resolve(DATA_DIR, 'admin-auth.json');
 const PORTFOLIO_STATE_FILE = path.resolve(DATA_DIR, 'portfolio-state.json');
 const VISITOR_LOGS_FILE = path.resolve(DATA_DIR, 'visitor-logs.json');
+const SESSION_SECRET_FILE = path.resolve(DATA_DIR, '.session-secret');
 const SEED_SNAPSHOT_FILE = path.resolve(ROOT_DIR, 'src', 'data', 'migratedSnapshot.json');
 
+const SESSION_COOKIE_NAME = 'yc_studio_session';
 const TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
 const RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;
 const MAX_LOGIN_FAILURES = 15;
@@ -25,10 +28,34 @@ const DEFAULT_ADMIN_EMAILS = new Set([
   'zanewick123@gmail.com'
 ]);
 
-const sessionSecret =
-  process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16
-    ? process.env.SESSION_SECRET.trim()
-    : crypto.randomBytes(32).toString('hex');
+function resolveSessionSecret(): string {
+  const fromEnv = process.env.SESSION_SECRET?.trim();
+  if (fromEnv && fromEnv.length >= 16) return fromEnv;
+  try {
+    if (fs.existsSync(SESSION_SECRET_FILE)) {
+      const existing = fs.readFileSync(SESSION_SECRET_FILE, 'utf-8').trim();
+      if (existing.length >= 32) return existing;
+    }
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(SESSION_SECRET_FILE, generated, { flag: 'wx', mode: 0o600 });
+    return generated;
+  } catch {
+    try {
+      if (fs.existsSync(SESSION_SECRET_FILE)) {
+        const existing = fs.readFileSync(SESSION_SECRET_FILE, 'utf-8').trim();
+        if (existing.length >= 32) return existing;
+      }
+    } catch {
+      // Fallback to ephemeral key
+    }
+    return crypto.randomBytes(32).toString('hex');
+  }
+}
+
+const sessionSecret = resolveSessionSecret();
 
 interface StoredAdminAuth {
   email: string;
@@ -62,7 +89,10 @@ function getAllowedEmails(): Set<string> {
   const allowed = new Set(DEFAULT_ADMIN_EMAILS);
   const envEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase();
   if (envEmail) {
-    allowed.add(envEmail);
+    for (const part of envEmail.split(',')) {
+      const cleaned = part.trim().toLowerCase();
+      if (cleaned) allowed.add(cleaned);
+    }
   }
   return allowed;
 }
@@ -166,15 +196,52 @@ function verifyAdminToken(token: string | undefined | null): { email: string } |
   }
 }
 
-function extractBearerToken(req: Request): string | null {
+function extractSessionToken(req: Request): string | null {
   const header = req.headers.authorization;
-  if (!header || typeof header !== 'string') return null;
-  if (!header.startsWith('Bearer ')) return null;
-  return header.slice(7).trim() || null;
+  if (header && typeof header === 'string' && header.startsWith('Bearer ')) {
+    const bearer = header.slice(7).trim();
+    if (bearer) return bearer;
+  }
+  const cookies = (req as Request & { cookies?: Record<string, unknown> }).cookies;
+  const fromCookie = cookies?.[SESSION_COOKIE_NAME];
+  if (typeof fromCookie === 'string' && fromCookie.trim()) {
+    return fromCookie.trim();
+  }
+  return null;
+}
+
+function isHttpsRequest(req: Request): boolean {
+  if (req.secure) return true;
+  const proto = req.headers['x-forwarded-proto'];
+  if (typeof proto === 'string') {
+    return proto.split(',')[0]?.trim().toLowerCase() === 'https';
+  }
+  return false;
+}
+
+function setSessionCookie(req: Request, res: Response, token: string): void {
+  const https = isHttpsRequest(req);
+  res.cookie(SESSION_COOKIE_NAME, token, {
+    httpOnly: true,
+    sameSite: https ? 'none' : 'lax',
+    secure: https,
+    maxAge: TOKEN_TTL_MS,
+    path: '/'
+  });
+}
+
+function clearSessionCookie(req: Request, res: Response): void {
+  const https = isHttpsRequest(req);
+  res.clearCookie(SESSION_COOKIE_NAME, {
+    httpOnly: true,
+    sameSite: https ? 'none' : 'lax',
+    secure: https,
+    path: '/'
+  });
 }
 
 function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
-  const token = extractBearerToken(req);
+  const token = extractSessionToken(req);
   const verified = verifyAdminToken(token);
   if (!verified) {
     res.status(401).json({ error: 'Admin authentication required.' });
@@ -337,6 +404,7 @@ async function startServer(): Promise<void> {
 
   const app = express();
   app.disable('x-powered-by');
+  app.use(cookieParser());
   app.use(express.json({ limit: '15mb' }));
 
   app.use('/uploads', express.static(UPLOADS_DIR, { maxAge: '365d' }));
@@ -395,6 +463,7 @@ async function startServer(): Promise<void> {
         mode: 0o600
       });
       const token = signAdminToken(email);
+      setSessionCookie(req, res, token);
       res.status(201).json({ success: true, token, email });
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code;
@@ -435,6 +504,7 @@ async function startServer(): Promise<void> {
       }
       clearFailedLogins(clientKey);
       const token = signAdminToken(email);
+      setSessionCookie(req, res, token);
       res.json({ success: true, token, email });
       return;
     }
@@ -458,11 +528,23 @@ async function startServer(): Promise<void> {
 
     clearFailedLogins(clientKey);
     const token = signAdminToken(stored.email);
+    setSessionCookie(req, res, token);
     res.json({ success: true, token, email: stored.email });
   });
 
-  app.get('/api/admin/auth/session', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
-    res.json({ authenticated: true, email: req.adminEmail });
+  app.post('/api/admin/auth/logout', (req: Request, res: Response) => {
+    clearSessionCookie(req, res);
+    res.json({ success: true });
+  });
+
+  app.get('/api/admin/auth/session', (req: Request, res: Response) => {
+    const token = extractSessionToken(req);
+    const verified = verifyAdminToken(token);
+    if (!verified || !token) {
+      res.json({ authenticated: false });
+      return;
+    }
+    res.json({ authenticated: true, email: verified.email, token });
   });
 
   app.post(
@@ -510,7 +592,7 @@ async function startServer(): Promise<void> {
   // Portfolio State & Media Upload Routes
   // ==========================================
   app.get('/api/portfolio', (req: Request, res: Response) => {
-    const admin = verifyAdminToken(extractBearerToken(req));
+    const admin = verifyAdminToken(extractSessionToken(req));
     const state = readPortfolioState();
     const persisted = fs.existsSync(PORTFOLIO_STATE_FILE);
 
@@ -639,7 +721,7 @@ async function startServer(): Promise<void> {
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false },
       appType: 'spa'
     });
     app.use(vite.middlewares);

@@ -46,7 +46,9 @@ import {
   deleteMediaFromStudioServer,
   fetchPortfolioFromStudioServer,
   fetchStudioAuthStatus,
+  fetchStudioSession,
   loginStudioAdmin,
+  logoutStudioAdmin,
   savePortfolioToStudioServer,
   setStudioAuthToken,
   StudioAuthMode
@@ -498,18 +500,34 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return () => window.clearTimeout(timer);
   }, [media]);
 
-  // Studio Server auth status & initial state hydration
+  // Studio Server auth status, session restoration & initial state hydration
   useEffect(() => {
     let active = true;
-    void fetchStudioAuthStatus().then((status) => {
+    const initStudioServer = async () => {
+      const [status, session] = await Promise.all([
+        fetchStudioAuthStatus(),
+        fetchStudioSession()
+      ]);
       if (!active) return;
+
       setStudioAuthMode(status ? status.mode : 'claimed');
-    });
-    void fetchPortfolioFromStudioServer(studioTokenRef.current).then((serverSnap) => {
+
+      let activeToken = studioTokenRef.current;
+      if (session.authenticated && session.token) {
+        studioTokenRef.current = session.token;
+        activeToken = session.token;
+        setPendingVerificationEmail(null);
+        setIsAdmin(true);
+        setAdminUser(session.email || 'Admin');
+        safeStorage.setItem(STORAGE_KEYS.AUTH, 'true');
+        setAuthReady(true);
+      }
+
+      const serverSnap = await fetchPortfolioFromStudioServer(activeToken);
       if (!active || !serverSnap || hasUnsavedChanges.current) return;
       if (serverSnap.persisted) {
         serverPersistedRef.current = true;
-        if (serverSnap.settings) {
+        if (serverSnap.settings && Object.keys(serverSnap.settings).length > 0) {
           setSettings(mergeSiteSettings(sanitizeLegacyMediaUrls(serverSnap.settings)));
         }
         if (serverSnap.projects && serverSnap.projects.length > 0) {
@@ -524,8 +542,12 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         if (serverSnap.media) {
           setMedia(sanitizeLegacyMediaUrls(serverSnap.media));
         }
+        setCloudSaveStatus('saved');
+        setCloudSaveError(null);
       }
-    });
+    };
+
+    void initStudioServer();
     return () => {
       active = false;
     };
@@ -822,9 +844,9 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const applyServerSnapshotAfterAuth = async (token: string) => {
     const serverSnap = await fetchPortfolioFromStudioServer(token);
-    if (!serverSnap) return;
-    if (serverSnap.persisted) serverPersistedRef.current = true;
-    if (serverSnap.settings) {
+    if (!serverSnap || !serverSnap.persisted) return;
+    serverPersistedRef.current = true;
+    if (serverSnap.settings && Object.keys(serverSnap.settings).length > 0) {
       setSettings(mergeSiteSettings(sanitizeLegacyMediaUrls(serverSnap.settings)));
     }
     if (serverSnap.projects && serverSnap.projects.length > 0) {
@@ -851,6 +873,11 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const normalizedEmail = email.trim().toLowerCase();
     const res = await claimStudioAdmin(normalizedEmail, password);
     if (!res.success || !res.token) {
+      if (res.alreadyConfigured) {
+        const status = await fetchStudioAuthStatus();
+        setStudioAuthMode(status ? status.mode : 'claimed');
+        return loginWithEmailPassword(normalizedEmail, password);
+      }
       return { success: false, error: res.error || 'Could not set admin password.' };
     }
 
@@ -887,17 +914,6 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setAdminUser(serverAuth.email || normalizedEmail);
       safeStorage.setItem(STORAGE_KEYS.AUTH, 'true');
       await applyServerSnapshotAfterAuth(serverAuth.token);
-
-      // Best-effort silent Firebase Auth sync if Email/Password is also enabled in Firebase Console
-      try {
-        const fbCred = await signInWithEmailAndPassword(auth, normalizedEmail, password);
-        if (await checkIsAdminUser(fbCred.user)) {
-          firebaseAdminRef.current = true;
-        }
-      } catch {
-        // Ignore when Firebase Email/Password provider is disabled
-      }
-
       return { success: true };
     }
 
@@ -937,6 +953,10 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return { success: false, error: 'Unable to sign in. Check your email and password.' };
       }
     }
+
+    void fetchStudioAuthStatus().then((status) => {
+      if (status) setStudioAuthMode(status.mode);
+    });
 
     return {
       success: false,
@@ -1093,6 +1113,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   };
 
   const logout = async () => {
+    await logoutStudioAdmin();
     try {
       await signOut(auth);
     } catch {

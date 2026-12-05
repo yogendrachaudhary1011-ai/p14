@@ -332,7 +332,12 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
         setLoginNotice('Verification email sent. Check your inbox and verify to continue.');
         setLoginError('');
       } else {
-        setLoginError(result.error || 'Authentication failed. Check your email and password.');
+        const baseError = result.error || 'Authentication failed. Check your email and password.';
+        setLoginError(
+          studioAuthMode === 'env'
+            ? `${baseError} Verify that ADMIN_PASSWORD in Settings → Secrets matches the password you entered.`
+            : baseError
+        );
       }
     } finally {
       setIsLoggingIn(false);
@@ -699,13 +704,15 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
 
                 <button
                   type="submit"
-                  disabled={isLoggingIn}
+                  disabled={isLoggingIn || studioAuthMode === 'loading'}
                   className="admin-login-submit cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {isLoggingIn ? (
                     <span>
                       {studioAuthMode === 'claim_required' ? 'Saving password…' : 'Signing in…'}
                     </span>
+                  ) : studioAuthMode === 'loading' ? (
+                    <span>Checking studio…</span>
                   ) : (
                     <>
                       <span>
@@ -717,7 +724,9 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                 </button>
 
                 <p className="text-[11px] text-zinc-500 text-center pt-1">
-                  Protected by server-side password verification &amp; encrypted session tokens
+                  {studioAuthMode === 'env'
+                    ? 'Protected by server secret (ADMIN_PASSWORD) & encrypted session cookie'
+                    : 'Protected by server-side password verification & encrypted session cookie'}
                 </p>
               </form>
             )}
