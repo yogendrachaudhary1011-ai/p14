@@ -1,5 +1,5 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider, User } from 'firebase/auth';
+import { getAuth, User } from 'firebase/auth';
 import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
 import firebaseConfig from '../firebase-applet-config.json';
@@ -8,53 +8,24 @@ const app = initializeApp(firebaseConfig);
 
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
-export const googleProvider = new GoogleAuthProvider();
-googleProvider.setCustomParameters({ prompt: 'select_account' });
 export const storage = firebaseConfig.storageBucket ? getStorage(app) : null;
 
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
 export const FIREBASE_DATABASE_ID = firebaseConfig.firestoreDatabaseId;
-export const FIREBASE_API_KEY = firebaseConfig.apiKey || '';
-export const FIREBASE_OAUTH_CLIENT_ID =
-  (firebaseConfig as { oAuthClientId?: string }).oAuthClientId || '';
 
 export const ADMIN_EMAILS = new Set([
   'yogendrachaudhary1011@gmail.com',
   'zanewick123@gmail.com'
 ]);
 
-export function isHostnameAuthorized(hostname: string, authorizedDomains: string[]): boolean {
-  const normalizedHost = hostname.trim().toLowerCase();
-  if (!normalizedHost) return false;
-  return authorizedDomains.some((domain) => {
-    const normalizedDomain = domain.trim().toLowerCase();
-    return (
-      normalizedHost === normalizedDomain ||
-      normalizedHost.endsWith(`.${normalizedDomain}`)
-    );
-  });
-}
-
-export async function fetchAuthorizedDomains(): Promise<string[]> {
-  if (!FIREBASE_API_KEY) return [];
-  try {
-    const res = await fetch(
-      `https://identitytoolkit.googleapis.com/v1/projects?key=${encodeURIComponent(FIREBASE_API_KEY)}`
-    );
-    if (!res.ok) return [];
-    const data = (await res.json()) as { authorizedDomains?: unknown };
-    if (!Array.isArray(data.authorizedDomains)) return [];
-    return data.authorizedDomains.filter(
-      (item): item is string => typeof item === 'string' && item.trim().length > 0
-    );
-  } catch {
-    return [];
-  }
+export function isAdminEmail(email: string | null | undefined): boolean {
+  if (!email) return false;
+  return ADMIN_EMAILS.has(email.trim().toLowerCase());
 }
 
 export function isBootstrappedAdminUser(user: User | null | undefined): boolean {
   if (!user || !user.email || !user.emailVerified) return false;
-  return ADMIN_EMAILS.has(user.email.toLowerCase());
+  return isAdminEmail(user.email);
 }
 
 export enum OperationType {

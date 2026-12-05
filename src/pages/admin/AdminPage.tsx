@@ -12,11 +12,6 @@ import {
   fetchVisitorLogsFromFirestore,
   clearVisitorLogsInFirestore
 } from '../../utils/firebaseService';
-import {
-  FIREBASE_OAUTH_CLIENT_ID,
-  fetchAuthorizedDomains,
-  isHostnameAuthorized
-} from '../../firebase';
 import { findMediaUrlUsages } from '../../utils/mediaLifecycle';
 import { getLocalVisitorLogs, clearLocalVisitorLogs } from '../../utils/visitorTracking';
 import { inferMediaMimeType, compressAndOptimizeImage, isThumbnailLabelOrName } from '../../utils/media';
@@ -33,6 +28,8 @@ import {
   Command,
   Copy,
   ExternalLink,
+  Eye,
+  EyeOff,
   FileText,
   Filter,
   FolderKanban,
@@ -42,6 +39,7 @@ import {
   Layers,
   LayoutDashboard,
   LockKeyhole,
+  Mail,
   Menu,
   Monitor,
   Palette,
@@ -58,26 +56,6 @@ import {
 } from 'lucide-react';
 import { TabType } from '../../components/admin/ProjectEditor';
 import './admin.css';
-
-interface GoogleAccountsIdApi {
-  initialize: (config: {
-    client_id: string;
-    callback: (response: { credential?: string }) => void;
-    auto_select?: boolean;
-    cancel_on_tap_outside?: boolean;
-  }) => void;
-  renderButton: (
-    parent: HTMLElement,
-    options: {
-      type?: 'standard' | 'icon';
-      theme?: 'outline' | 'filled_blue' | 'filled_black';
-      size?: 'large' | 'medium' | 'small';
-      text?: 'signin_with' | 'signup_with' | 'continue_with' | 'signin';
-      shape?: 'rectangular' | 'pill' | 'circle' | 'square';
-      width?: number | string;
-    }
-  ) => void;
-}
 
 // Hoisted navigation specification to prevent re-allocating on every render
 const NAV_TABS = [
@@ -144,8 +122,12 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
     syncAllToFirebase,
     seedMigratedDataToFirebase,
     saveProjectsNow,
-    loginWithGoogle,
-    loginWithGoogleIdToken,
+    pendingVerificationEmail,
+    loginWithEmailPassword,
+    registerAdminWithEmailPassword,
+    resendVerificationEmail,
+    refreshAdminVerification,
+    sendAdminPasswordReset,
     logout,
     updateSettings,
     replaceSettingMedia,
@@ -175,16 +157,16 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
   >('overview');
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
-  // Login state (Firebase Google Sign-In)
+  // Login state (Firebase Email & Password Auth)
+  const [authMode, setAuthMode] = useState<'signin' | 'setup'>('signin');
+  const [loginEmail, setLoginEmail] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [loginConfirmPassword, setLoginConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [loginError, setLoginError] = useState('');
+  const [loginNotice, setLoginNotice] = useState('');
+  const [providerDisabled, setProviderDisabled] = useState(false);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
-  const [authorizedDomains, setAuthorizedDomains] = useState<string[]>([]);
-  const [domainCheckLoaded, setDomainCheckLoaded] = useState(false);
-  const [showGsiFallback, setShowGsiFallback] = useState(false);
-  const [gsiError, setGsiError] = useState<string | null>(null);
-  const gsiButtonRef = useRef<HTMLDivElement>(null);
-  const loginWithGoogleIdTokenRef = useRef(loginWithGoogleIdToken);
-  loginWithGoogleIdTokenRef.current = loginWithGoogleIdToken;
 
   // Confirmation dialog modal state
   const [confirmDialog, setConfirmDialog] = useState<{
@@ -293,148 +275,96 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
     setTimeout(() => setCopiedId(null), 2000);
   };
  
-  const currentHostname = typeof window !== 'undefined' ? window.location.hostname : '';
-  const isCurrentHostAuthorized = useMemo(() => {
-    if (!domainCheckLoaded || authorizedDomains.length === 0) return true;
-    return isHostnameAuthorized(currentHostname, authorizedDomains);
-  }, [domainCheckLoaded, authorizedDomains, currentHostname]);
+  const handleEmailAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isLoggingIn) return;
+    setLoginError('');
+    setLoginNotice('');
+    setProviderDisabled(false);
 
-  const authorizedPreviewHosts = useMemo(
-    () =>
-      authorizedDomains.filter(
-        (domain) => domain.endsWith('.run.app') && !domain.startsWith('ais-mob-')
-      ),
-    [authorizedDomains]
-  );
-
-  useEffect(() => {
-    if (isAdmin) return;
-    let active = true;
-    void fetchAuthorizedDomains().then((domains) => {
-      if (!active) return;
-      setAuthorizedDomains(domains);
-      setDomainCheckLoaded(true);
-      if (domains.length > 0 && !isHostnameAuthorized(window.location.hostname, domains)) {
-        setShowGsiFallback(true);
-      }
-    });
-    return () => {
-      active = false;
-    };
-  }, [isAdmin]);
-
-  useEffect(() => {
-    if (isAdmin || !showGsiFallback || !FIREBASE_OAUTH_CLIENT_ID) return;
-    let cancelled = false;
-
-    const initGsi = () => {
-      if (cancelled || !gsiButtonRef.current) return;
-      const gsi = (
-        window as unknown as {
-          google?: { accounts?: { id?: GoogleAccountsIdApi } };
-        }
-      ).google?.accounts?.id;
-      if (!gsi) {
-        setGsiError('Google Identity Services could not initialize on this origin.');
-        return;
-      }
-      try {
-        setGsiError(null);
-        gsi.initialize({
-          client_id: FIREBASE_OAUTH_CLIENT_ID,
-          callback: (response) => {
-            if (!response?.credential) {
-              setLoginError('Google sign-in did not return a credential token.');
-              return;
-            }
-            setIsLoggingIn(true);
-            setLoginError('');
-            void loginWithGoogleIdTokenRef
-              .current(response.credential)
-              .then((result) => {
-                if (result.success) {
-                  setLoginError('');
-                  showNotice('Signed in with Google. Firebase workspace ready!');
-                } else {
-                  setLoginError(
-                    result.error ||
-                      'Google sign-in failed. Please use an authorized admin Google account.'
-                  );
-                }
-              })
-              .finally(() => {
-                setIsLoggingIn(false);
-              });
-          },
-          auto_select: false,
-          cancel_on_tap_outside: true
-        });
-        gsiButtonRef.current.innerHTML = '';
-        gsi.renderButton(gsiButtonRef.current, {
-          type: 'standard',
-          theme: 'filled_black',
-          size: 'large',
-          text: 'signin_with',
-          shape: 'rectangular',
-          width: 320
-        });
-      } catch (err) {
-        setGsiError(err instanceof Error ? err.message : 'Unable to render Google Sign-In button.');
-      }
-    };
-
-    const existingScript = document.querySelector<HTMLScriptElement>(
-      'script[src="https://accounts.google.com/gsi/client"]'
-    );
-    if (
-      (window as unknown as { google?: { accounts?: { id?: GoogleAccountsIdApi } } }).google
-        ?.accounts?.id
-    ) {
-      initGsi();
-    } else if (existingScript) {
-      existingScript.addEventListener('load', initGsi);
-      return () => {
-        cancelled = true;
-        existingScript.removeEventListener('load', initGsi);
-      };
-    } else {
-      const script = document.createElement('script');
-      script.src = 'https://accounts.google.com/gsi/client';
-      script.async = true;
-      script.defer = true;
-      script.onload = initGsi;
-      script.onerror = () => {
-        if (!cancelled) {
-          setGsiError('Failed to load Google Sign-In script from accounts.google.com.');
-        }
-      };
-      document.head.appendChild(script);
+    if (authMode === 'setup' && loginPassword !== loginConfirmPassword) {
+      setLoginError('Passwords do not match.');
+      return;
     }
 
-    return () => {
-      cancelled = true;
-    };
-  }, [isAdmin, showGsiFallback]);
+    setIsLoggingIn(true);
+    try {
+      const result =
+        authMode === 'setup'
+          ? await registerAdminWithEmailPassword(loginEmail, loginPassword)
+          : await loginWithEmailPassword(loginEmail, loginPassword);
 
-  const handleGoogleLogin = async () => {
+      if (result.success) {
+        setLoginError('');
+        setLoginNotice('');
+        setLoginPassword('');
+        setLoginConfirmPassword('');
+        showNotice('Signed in to Portfolio Studio.');
+      } else {
+        if (result.providerDisabled) {
+          setProviderDisabled(true);
+        }
+        if (result.needsVerification) {
+          setLoginNotice('Verification email sent. Check your inbox and verify to continue.');
+          setLoginError('');
+        } else {
+          setLoginError(result.error || 'Authentication failed. Check your email and password.');
+        }
+      }
+    } finally {
+      setIsLoggingIn(false);
+    }
+  };
+
+  const handlePasswordReset = async () => {
     if (isLoggingIn) return;
     setIsLoggingIn(true);
     setLoginError('');
+    setLoginNotice('');
+    setProviderDisabled(false);
     try {
-      const result = await loginWithGoogle();
+      const result = await sendAdminPasswordReset(loginEmail);
       if (result.success) {
-        setLoginError('');
-        showNotice('Signed in with Google. Firebase workspace ready!');
-      } else {
-        if (
-          result.errorCode === 'auth/unauthorized-domain' ||
-          result.errorCode === 'auth/popup-blocked'
-        ) {
-          setShowGsiFallback(true);
-        }
-        setLoginError(
-          result.error || 'Google sign-in failed. Please use an authorized admin Google account.'
+        setLoginNotice(
+          `Password setup / reset email sent to ${loginEmail.trim().toLowerCase()}. Check your inbox (and spam folder).`
         );
+      } else {
+        if (result.providerDisabled) setProviderDisabled(true);
+        setLoginError(result.error || 'Could not send password reset email.');
+      }
+    } finally {
+      setIsLoggingIn(false);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    if (isLoggingIn) return;
+    setIsLoggingIn(true);
+    setLoginError('');
+    setLoginNotice('');
+    try {
+      const res = await resendVerificationEmail();
+      if (res.success) {
+        setLoginNotice('Verification link sent. Open the link in your email, then click Refresh.');
+      } else {
+        setLoginError(res.error || 'Failed to resend verification email.');
+      }
+    } finally {
+      setIsLoggingIn(false);
+    }
+  };
+
+  const handleCheckVerification = async () => {
+    if (isLoggingIn) return;
+    setIsLoggingIn(true);
+    setLoginError('');
+    setLoginNotice('');
+    try {
+      const res = await refreshAdminVerification();
+      if (res.verified) {
+        showNotice('Email verified. Portfolio Studio unlocked!');
+      } else {
+        setLoginError(res.error || 'Email is not verified yet.');
       }
     } finally {
       setIsLoggingIn(false);
@@ -621,74 +551,222 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
               Welcome back<span>.</span>
             </h1>
             <p className="admin-login-intro">
-              Sign in with your authorized Google account via Firebase Authentication to manage case studies, career timeline, and live Firestore settings.
+              {pendingVerificationEmail
+                ? 'Verify your admin email address to finish unlocking Firestore editing and live portfolio updates.'
+                : authMode === 'setup'
+                  ? 'First-time setup for your authorized admin email address. A verification link will be sent to confirm ownership.'
+                  : 'Sign in with your admin email and password to manage case studies, career timeline, and live Firestore settings.'}
             </p>
 
             {loginError && <div className="admin-login-error">{loginError}</div>}
 
-            {!isCurrentHostAuthorized && (
+            {loginNotice && (
+              <div className="mb-4 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-200 leading-relaxed">
+                {loginNotice}
+              </div>
+            )}
+
+            {providerDisabled && (
               <div className="mb-4 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5 text-xs text-amber-100 space-y-2">
                 <div className="font-semibold text-amber-300">
-                  Domain not in Firebase Authorized Domains: <code>{currentHostname}</code>
+                  Enable Email/Password in Firebase Console
                 </div>
-                <p className="text-amber-100/80 leading-relaxed">
-                  Firebase popup auth only runs on authorized origins. Use the direct Google Sign-In
-                  button below, open one of the pre-authorized hosts, or add{' '}
-                  <code>{currentHostname}</code> in Firebase Authentication → Settings → Authorized domains.
-                </p>
-                {authorizedPreviewHosts.length > 0 && (
-                  <div className="pt-1 flex flex-col gap-1">
-                    <span className="text-[11px] font-medium text-amber-200/90">
-                      Authorized preview URLs:
-                    </span>
-                    {authorizedPreviewHosts.slice(-2).map((domain) => (
-                      <a
-                        key={domain}
-                        href={`https://${domain}/admin`}
-                        className="inline-flex items-center gap-1 text-[11px] font-mono text-amber-300 hover:text-amber-200 underline break-all"
-                      >
-                        https://{domain}/admin
-                        <ExternalLink size={11} className="shrink-0" />
-                      </a>
-                    ))}
-                  </div>
+                <ol className="list-decimal pl-4 space-y-1 text-amber-100/85 leading-relaxed">
+                  <li>Open Firebase Authentication → Sign-in method.</li>
+                  <li>Add or select <strong>Email/Password</strong>, turn on <strong>Enable</strong>, and save.</li>
+                  <li>Return here and sign in (or switch to <strong>Create Login</strong>).</li>
+                </ol>
+                {firebaseProjectId && (
+                  <a
+                    href={`https://console.firebase.google.com/project/${firebaseProjectId}/authentication/providers`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1.5 text-[11px] font-mono text-amber-300 hover:text-amber-200 underline break-all"
+                  >
+                    Open Firebase Sign-in Providers
+                    <ExternalLink size={11} className="shrink-0" />
+                  </a>
                 )}
               </div>
             )}
 
-            <div className="admin-login-form">
-              <button
-                type="button"
-                onClick={() => void handleGoogleLogin()}
-                disabled={isLoggingIn}
-                className="admin-login-submit cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                {isLoggingIn ? (
-                  <span>Signing in with Google…</span>
-                ) : (
-                  <>
-                    <span>Sign in with Google</span>
-                    <ArrowUpRight size={17} />
-                  </>
-                )}
-              </button>
-
-              {showGsiFallback && FIREBASE_OAUTH_CLIENT_ID && (
-                <div className="pt-2 space-y-2">
-                  <div className="text-[11px] text-zinc-400 text-center">
-                    Alternative Google Sign-In (ID token flow)
+            {pendingVerificationEmail ? (
+              <div className="admin-login-form">
+                <div className="rounded-xl border border-white/10 bg-[#0d0e14] p-3.5 text-xs text-zinc-300 space-y-1">
+                  <div className="flex items-center gap-2 font-semibold text-white">
+                    <Mail size={14} className="text-[#f37021]" />
+                    <span>Verification required</span>
                   </div>
-                  <div ref={gsiButtonRef} className="flex justify-center min-h-[40px]" />
-                  {gsiError && (
-                    <p className="text-[11px] text-amber-400 text-center">{gsiError}</p>
-                  )}
+                  <p className="text-zinc-400 leading-relaxed">
+                    Signed in as <strong className="text-zinc-200">{pendingVerificationEmail}</strong>.
+                    Click the verification link in your inbox, then continue below.
+                  </p>
                 </div>
-              )}
 
-              <p className="text-[11px] text-zinc-500 text-center pt-1">
-                Protected by Firebase Authentication &amp; Firestore Security Rules
-              </p>
-            </div>
+                <button
+                  type="button"
+                  onClick={() => void handleCheckVerification()}
+                  disabled={isLoggingIn}
+                  className="admin-login-submit cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <span>{isLoggingIn ? 'Checking status…' : "I've verified my email — Continue"}</span>
+                  <ArrowUpRight size={17} />
+                </button>
+
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => void handleResendVerification()}
+                    disabled={isLoggingIn}
+                    className="text-xs text-zinc-300 hover:text-white underline cursor-pointer disabled:opacity-50"
+                  >
+                    Resend verification email
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLoginError('');
+                      setLoginNotice('');
+                      void logout();
+                    }}
+                    disabled={isLoggingIn}
+                    className="text-xs text-zinc-400 hover:text-red-300 cursor-pointer disabled:opacity-50"
+                  >
+                    Use another account
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="mb-5 grid grid-cols-2 rounded-lg border border-white/10 bg-[#0d0e14] p-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthMode('signin');
+                      setLoginError('');
+                      setLoginNotice('');
+                    }}
+                    className={`rounded-md py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                      authMode === 'signin'
+                        ? 'bg-[#f37021] text-white'
+                        : 'text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    Sign In
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthMode('setup');
+                      setLoginError('');
+                      setLoginNotice('');
+                    }}
+                    className={`rounded-md py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                      authMode === 'setup'
+                        ? 'bg-[#f37021] text-white'
+                        : 'text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    Create Login
+                  </button>
+                </div>
+
+                <form className="admin-login-form" onSubmit={(e) => void handleEmailAuthSubmit(e)}>
+                  <div>
+                    <label htmlFor="admin-login-email">Admin email</label>
+                    <input
+                      id="admin-login-email"
+                      type="email"
+                      autoComplete="email"
+                      required
+                      value={loginEmail}
+                      onChange={(e) => setLoginEmail(e.target.value)}
+                      placeholder="yogendrachaudhary1011@gmail.com"
+                      className="admin-login-input"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label htmlFor="admin-login-password" style={{ marginBottom: 0 }}>
+                        Password
+                      </label>
+                      {authMode === 'signin' && (
+                        <button
+                          type="button"
+                          onClick={() => void handlePasswordReset()}
+                          disabled={isLoggingIn}
+                          className="text-[11px] text-[#f37021] hover:text-[#ff8a3d] cursor-pointer disabled:opacity-50"
+                        >
+                          Forgot or set password?
+                        </button>
+                      )}
+                    </div>
+                    <div className="relative">
+                      <input
+                        id="admin-login-password"
+                        type={showPassword ? 'text' : 'password'}
+                        autoComplete={authMode === 'signin' ? 'current-password' : 'new-password'}
+                        required
+                        minLength={authMode === 'setup' ? 8 : undefined}
+                        value={loginPassword}
+                        onChange={(e) => setLoginPassword(e.target.value)}
+                        placeholder={authMode === 'setup' ? 'Minimum 8 characters' : 'Enter your password'}
+                        className="admin-login-input pr-10"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((prev) => !prev)}
+                        aria-label={showPassword ? 'Hide password' : 'Show password'}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white cursor-pointer"
+                      >
+                        {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                      </button>
+                    </div>
+                  </div>
+
+                  {authMode === 'setup' && (
+                    <div>
+                      <label htmlFor="admin-login-confirm">Confirm password</label>
+                      <input
+                        id="admin-login-confirm"
+                        type={showPassword ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        required
+                        minLength={8}
+                        value={loginConfirmPassword}
+                        onChange={(e) => setLoginConfirmPassword(e.target.value)}
+                        placeholder="Re-enter your password"
+                        className="admin-login-input"
+                      />
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={isLoggingIn}
+                    className="admin-login-submit cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    {isLoggingIn ? (
+                      <span>
+                        {authMode === 'setup' ? 'Creating admin login…' : 'Signing in…'}
+                      </span>
+                    ) : (
+                      <>
+                        <span>
+                          {authMode === 'setup' ? 'Create Admin Login' : 'Sign in to Studio'}
+                        </span>
+                        <ArrowUpRight size={17} />
+                      </>
+                    )}
+                  </button>
+
+                  <p className="text-[11px] text-zinc-500 text-center pt-1">
+                    Protected by Firebase Authentication &amp; Firestore Security Rules
+                  </p>
+                </form>
+              </>
+            )}
 
             <div className="admin-login-footer">
               <button onClick={() => onNavigate('/')} className="admin-back-link cursor-pointer">
@@ -1604,7 +1682,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                   isThumbnail={true}
                   landingSlot="id-card"
                   onUploadMedia={async (file) => {
-                    if (!isAdmin) throw new Error('Sign in with Google Admin before uploading media.');
+                    if (!isAdmin) throw new Error('Sign in as Admin before uploading media.');
                     const result = await uploadMediaToFirebase(file);
                     if (!result.url) throw new Error(result.error || 'Image upload failed.');
                     return addMedia(file.name.replace(/\.[^.]+$/, '') || file.name, result.url, file.type, file.size);
@@ -1648,7 +1726,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                         const file = input.files?.[0];
                         if (!file) return;
                         if (!isAdmin) {
-                          showNotice('Sign in with Google Admin before uploading media.');
+                          showNotice('Sign in as Admin before uploading media.');
                           input.value = '';
                           return;
                         }
@@ -1877,7 +1955,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                       const file = input.files?.[0];
                       if (!file) return;
                       if (!isAdmin) {
-                        showNotice('Sign in with Google Admin before uploading your resume.');
+                        showNotice('Sign in as Admin before uploading your resume.');
                         input.value = '';
                         return;
                       }
@@ -2291,7 +2369,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                               const files = Array.from(input.files || []);
                               if (!files.length) return;
                               if (!isAdmin) {
-                                showNotice('Sign in with Google Admin before uploading certificates.');
+                                showNotice('Sign in as Admin before uploading certificates.');
                                 input.value = '';
                                 return;
                               }
@@ -2706,7 +2784,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                   event.currentTarget.value = '';
                   if (!files.length) return;
                   if (!isAdmin) {
-                    showNotice('Sign in with Google Admin before uploading media.');
+                    showNotice('Sign in as Admin before uploading media.');
                     return;
                   }
 
