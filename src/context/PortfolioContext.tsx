@@ -284,6 +284,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [isAdmin, setIsAdmin] = useState<boolean>(false);
   const [adminUser, setAdminUser] = useState<string | null>(null);
   const [pendingVerificationEmail, setPendingVerificationEmail] = useState<string | null>(null);
+  const [authSyncNonce, setAuthSyncNonce] = useState<number>(0);
   const [authReady, setAuthReady] = useState<boolean>(false);
   const [isFirebaseConnected, setIsFirebaseConnected] = useState<boolean>(false);
   const [isMigratedToFirebase, setIsMigratedToFirebase] = useState<boolean>(false);
@@ -574,7 +575,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       unsubscribeAuth();
       if (unsubscribeSnapshot) unsubscribeSnapshot();
     };
-  }, []);
+  }, [authSyncNonce]);
 
   const syncAllToFirebase = useCallback(
     async (options?: { markMigrated?: boolean }): Promise<{
@@ -872,6 +873,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setAdminUser(current.email || 'Admin');
         setPendingVerificationEmail(null);
         safeStorage.setItem(STORAGE_KEYS.AUTH, 'true');
+        setAuthSyncNonce((n) => n + 1);
         return { verified: true };
       }
       return {
