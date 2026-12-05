@@ -165,7 +165,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
   // Login state (Studio Email & Password Auth)
-  const [loginEmail, setLoginEmail] = useState('');
+  const [loginEmail, setLoginEmail] = useState('yogendrachaudhary1011@gmail.com');
   const [loginPassword, setLoginPassword] = useState('');
   const [loginConfirmPassword, setLoginConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -332,10 +332,10 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
         setLoginNotice('Verification email sent. Check your inbox and verify to continue.');
         setLoginError('');
       } else {
-        const baseError = result.error || 'Authentication failed. Check your email and password.';
+        const baseError = result.error || 'Incorrect email or password.';
         setLoginError(
           studioAuthMode === 'env'
-            ? `${baseError} Verify that ADMIN_PASSWORD in Settings → Secrets matches the password you entered.`
+            ? `${baseError} Make sure the password matches ADMIN_PASSWORD in AI Studio Settings → Secrets.`
             : baseError
         );
       }
@@ -577,15 +577,15 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
               <LockKeyhole size={14} /> PRIVATE WORKSPACE
             </div>
             <h1>
-              {studioAuthMode === 'claim_required' ? 'Set up admin' : 'Welcome back'}
+              {studioAuthMode === 'claim_required' ? 'Set up admin' : 'Sign in'}
               <span>.</span>
             </h1>
             <p className="admin-login-intro">
               {pendingVerificationEmail
                 ? 'Verify your admin email address to finish unlocking editing and live portfolio updates.'
                 : studioAuthMode === 'claim_required'
-                  ? 'First-time setup: enter your authorized admin email and choose a password to unlock the studio.'
-                  : 'Sign in with your admin email and password to manage case studies, career timeline, and portfolio settings.'}
+                  ? 'Choose a password below to unlock your portfolio studio.'
+                  : 'Enter your password below to open your portfolio studio.'}
             </p>
 
             {loginError && <div className="admin-login-error">{loginError}</div>}
@@ -667,11 +667,12 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                       id="admin-login-password"
                       type={showPassword ? 'text' : 'password'}
                       autoComplete={studioAuthMode === 'claim_required' ? 'new-password' : 'current-password'}
+                      autoFocus
                       required
                       minLength={studioAuthMode === 'claim_required' ? 8 : undefined}
                       value={loginPassword}
                       onChange={(e) => setLoginPassword(e.target.value)}
-                      placeholder={studioAuthMode === 'claim_required' ? 'Minimum 8 characters' : 'Enter your password'}
+                      placeholder={studioAuthMode === 'claim_required' ? 'Create a password (8+ characters)' : 'Enter your password'}
                       className="admin-login-input pr-10"
                     />
                     <button
@@ -725,8 +726,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
 
                 <p className="text-[11px] text-zinc-500 text-center pt-1">
                   {studioAuthMode === 'env'
-                    ? 'Protected by server secret (ADMIN_PASSWORD) & encrypted session cookie'
-                    : 'Protected by server-side password verification & encrypted session cookie'}
+                    ? 'Uses your ADMIN_PASSWORD secret · stays signed in after login'
+                    : 'Stays signed in automatically across page reloads'}
                 </p>
               </form>
             )}
@@ -740,7 +741,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
 
           <div className="admin-login-bottom">
             <ShieldCheck size={14} className="text-emerald-500" />
-            <span>End-to-end encrypted session &amp; local data persistence</span>
+            <span>Private admin studio access</span>
           </div>
         </div>
       </div>

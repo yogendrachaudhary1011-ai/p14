@@ -3,7 +3,11 @@ import { usePortfolio } from '../../context/PortfolioContext';
 import { getGmailComposeUrl } from '../../utils/emailUtils';
 import { initialSiteSettings } from '../../data/initialData';
 
-export const Footer: React.FC = () => {
+interface FooterProps {
+  onNavigate?: (path: string) => void;
+}
+
+export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
   const { settings } = usePortfolio();
   const copy = { ...initialSiteSettings.siteCopy, ...(settings.siteCopy || {}) };
   const emailUrl = getGmailComposeUrl(settings.email || 'yogendrachaudhary2061@gmail.com');
@@ -46,6 +50,18 @@ export const Footer: React.FC = () => {
             target="_blank"
           >
             {copy.linkedIn}
+          </a>
+          <a
+            aria-label="Open Portfolio Studio admin login"
+            href="/admin"
+            onClick={(e) => {
+              if (onNavigate) {
+                e.preventDefault();
+                onNavigate('/admin');
+              }
+            }}
+          >
+            Studio
           </a>
         </nav>
       </div>
