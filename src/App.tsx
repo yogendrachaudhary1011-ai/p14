@@ -229,29 +229,37 @@ export const App: React.FC = () => {
     }
     if (!isKnownRoute) {
       return (
-        <main className="min-h-[70vh] flex flex-col items-center justify-center px-6 py-28 text-center">
-          <p className="font-mono text-xs uppercase tracking-[0.2em] text-[#f37021] mb-3">404 · Not Found</p>
-          <h1 className="text-3xl sm:text-5xl font-bold text-white tracking-tight mb-4">
-            This page doesn&apos;t exist.
-          </h1>
-          <p className="text-zinc-400 text-sm sm:text-base max-w-md mb-8 leading-relaxed">
-            The link <span className="font-mono text-zinc-300">{normalized}</span> could not be found. It may have been moved or unpublished.
-          </p>
-          <div className="flex flex-wrap items-center justify-center gap-3">
-            <button
-              type="button"
-              onClick={() => navigate('/')}
-              className="px-5 py-2.5 rounded-lg bg-[#f37021] hover:bg-[#ff7e33] text-white text-sm font-semibold cursor-pointer transition-colors"
-            >
-              Back to Home
-            </button>
-            <button
-              type="button"
-              onClick={() => navigate('/projects')}
-              className="px-5 py-2.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/15 text-zinc-200 text-sm font-medium cursor-pointer transition-colors"
-            >
-              View All Projects
-            </button>
+        <main className="min-h-[calc(100vh-148px)] flex flex-col items-center justify-center px-6 pt-32 pb-20 text-center bg-[#080808] text-[#f5f5f0]">
+          <div className="w-full max-w-xl flex flex-col items-center gap-6">
+            <div className="eyebrow">
+              <span>404 · Page Not Found</span>
+            </div>
+            <h1 className="text-4xl sm:text-5xl font-bold text-[#f5f5f0] !tracking-[-0.015em] leading-[1.1]">
+              This page doesn&apos;t exist.
+            </h1>
+            <p className="text-[#9d9d98] text-sm sm:text-base max-w-md leading-relaxed">
+              The link{' '}
+              <code className="font-mono text-xs sm:text-sm text-[#f5f5f0] bg-white/[0.06] border border-white/10 px-2 py-0.5 rounded-sm">
+                {normalized}
+              </code>{' '}
+              could not be found. It may have been moved or unpublished.
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => navigate('/')}
+                className="px-6 py-3 bg-[#b8ff57] hover:bg-[#c8ff78] !text-[#050505] text-xs font-mono uppercase tracking-[0.08em] !font-semibold cursor-pointer transition-colors"
+              >
+                Back to Home
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate('/projects')}
+                className="px-6 py-3 bg-white/[0.03] hover:bg-white/[0.08] border border-white/15 !text-[#f5f5f0] text-xs font-mono uppercase tracking-[0.08em] font-medium cursor-pointer transition-colors"
+              >
+                View All Projects
+              </button>
+            </div>
           </div>
         </main>
       );

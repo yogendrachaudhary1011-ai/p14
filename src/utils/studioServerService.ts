@@ -7,7 +7,7 @@ import {
   VisitorLog
 } from '../types';
 
-export type StudioAuthMode = 'loading' | 'env' | 'claimed' | 'unconfigured';
+export type StudioAuthMode = 'loading' | 'google';
 
 export interface StudioPortfolioPayload {
   settings: SiteSettings;
@@ -41,11 +41,7 @@ export async function fetchStudioAuthStatus(): Promise<{
       mode?: Exclude<StudioAuthMode, 'loading'>;
       configured?: boolean;
     };
-    if (
-      data.mode === 'env' ||
-      data.mode === 'claimed' ||
-      data.mode === 'unconfigured'
-    ) {
+    if (data.mode === 'google') {
       return { mode: data.mode, configured: Boolean(data.configured) };
     }
     return null;
@@ -93,24 +89,24 @@ export async function logoutStudioAdmin(): Promise<void> {
   }
 }
 
-export async function loginStudioAdmin(
-  email: string,
-  password: string
+export async function loginStudioAdminWithGoogle(
+  idToken: string
 ): Promise<{
   success: boolean;
   token?: string;
   email?: string;
+  unauthorized?: boolean;
   error?: string;
 }> {
   try {
-    const res = await fetch('/api/admin/auth/login', {
+    const res = await fetch('/api/admin/auth/google', {
       method: 'POST',
       credentials: 'same-origin',
       headers: {
         'Content-Type': 'application/json',
         'X-Requested-With': 'XMLHttpRequest'
       },
-      body: JSON.stringify({ email, password })
+      body: JSON.stringify({ idToken })
     });
     const data = (await res.json()) as {
       success?: boolean;
@@ -121,7 +117,8 @@ export async function loginStudioAdmin(
     if (!res.ok || !data.token) {
       return {
         success: false,
-        error: data.error || 'Invalid credentials.'
+        unauthorized: res.status === 403,
+        error: data.error || 'Google sign-in could not be verified.'
       };
     }
     setStudioAuthToken(data.token);

@@ -1,5 +1,5 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, User } from 'firebase/auth';
+import { getAuth, GoogleAuthProvider, User } from 'firebase/auth';
 import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
 import firebaseConfig from '../firebase-applet-config.json';
@@ -8,6 +8,8 @@ const app = initializeApp(firebaseConfig);
 
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
+export const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
 export const storage = firebaseConfig.storageBucket ? getStorage(app) : null;
 
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;

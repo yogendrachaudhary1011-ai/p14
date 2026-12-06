@@ -1,7 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import bcrypt from 'bcryptjs';
 import cookieParser from 'cookie-parser';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
@@ -12,17 +11,37 @@ const PORT = Number(process.env.PORT) || 3000;
 const ROOT_DIR = process.cwd();
 const DATA_DIR = path.resolve(ROOT_DIR, 'data');
 const UPLOADS_DIR = path.resolve(ROOT_DIR, 'public', 'uploads');
-const ADMIN_AUTH_FILE = path.resolve(DATA_DIR, 'admin-auth.json');
 const PORTFOLIO_STATE_FILE = path.resolve(DATA_DIR, 'portfolio-state.json');
 const VISITOR_LOGS_FILE = path.resolve(DATA_DIR, 'visitor-logs.json');
 const LEGACY_SESSION_SECRET_FILE = path.resolve(DATA_DIR, '.session-secret');
 const SEED_SNAPSHOT_FILE = path.resolve(ROOT_DIR, 'src', 'data', 'migratedSnapshot.json');
+const FIREBASE_CONFIG_FILE = path.resolve(ROOT_DIR, 'firebase-applet-config.json');
 
+const GOOGLE_SECURETOKEN_CERTS_URL =
+  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
 const SESSION_COOKIE_NAME = 'yc_studio_session';
 const TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
 const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
 const MAX_LOGIN_FAILURES = 6;
-const DEFAULT_SINGLE_ADMIN_EMAIL = 'yogendrachaudhary1011@gmail.com';
+const DEFAULT_ADMIN_EMAILS = new Set([
+  'yogendrachaudhary1011@gmail.com',
+  'zanewick123@gmail.com'
+]);
+
+function readFirebaseProjectId(): string {
+  try {
+    const raw = fs.readFileSync(FIREBASE_CONFIG_FILE, 'utf-8');
+    const parsed = JSON.parse(raw) as { projectId?: string };
+    if (typeof parsed.projectId === 'string' && parsed.projectId.trim()) {
+      return parsed.projectId.trim();
+    }
+  } catch {
+    // Fallback to env var if config file is unavailable
+  }
+  return process.env.FIREBASE_PROJECT_ID?.trim() || '';
+}
+
+const FIREBASE_PROJECT_ID = readFirebaseProjectId();
 
 // Keep session signing key in memory (or process.env.SESSION_SECRET) and remove any legacy disk key file
 function resolveSessionSecret(): string {
@@ -39,15 +58,6 @@ function resolveSessionSecret(): string {
 }
 
 const sessionSecret = resolveSessionSecret();
-// Precomputed dummy bcrypt hash used to keep failed login timing uniform and prevent email enumeration
-const DUMMY_BCRYPT_HASH = bcrypt.hashSync(crypto.randomBytes(24).toString('hex'), 12);
-
-interface StoredAdminAuth {
-  email: string;
-  passwordHash: string;
-  claimedAt: string;
-  updatedAt?: string;
-}
 
 interface PortfolioData {
   settings: Record<string, unknown>;
@@ -63,6 +73,7 @@ interface AuthenticatedRequest extends Request {
 }
 
 const loginAttempts = new Map<string, { count: number; resetAt: number }>();
+let cachedGoogleCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
 
 function ensureDir(dirPath: string): void {
   if (!fs.existsSync(dirPath)) {
@@ -70,48 +81,120 @@ function ensureDir(dirPath: string): void {
   }
 }
 
-function getEnvSingleAdminEmail(): string {
-  const envEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase();
+function getAuthorizedAdminEmails(): Set<string> {
+  const envEmail = process.env.ADMIN_EMAIL?.trim();
   if (envEmail) {
-    const first = envEmail.split(',')[0]?.trim().toLowerCase();
-    if (first) return first;
+    const list = envEmail
+      .split(',')
+      .map((item) => item.trim().toLowerCase())
+      .filter(Boolean);
+    if (list.length > 0) return new Set(list);
   }
-  return DEFAULT_SINGLE_ADMIN_EMAIL;
-}
-
-function getEnvAdminPassword(): string {
-  return process.env.ADMIN_PASSWORD?.trim() || '';
+  return DEFAULT_ADMIN_EMAILS;
 }
 
 function isAuthorizedAdminEmail(email: string): boolean {
   const normalized = email.trim().toLowerCase();
   if (!normalized) return false;
-  if (getEnvAdminPassword()) {
-    return normalized === getEnvSingleAdminEmail();
-  }
-  const stored = readStoredAdminAuth();
-  if (!stored) return false;
-  return normalized === stored.email;
+  return getAuthorizedAdminEmails().has(normalized);
 }
 
-function readStoredAdminAuth(): StoredAdminAuth | null {
+async function fetchGoogleSecureTokenCerts(forceRefresh = false): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (!forceRefresh && cachedGoogleCerts && now < cachedGoogleCerts.expiresAt) {
+    return cachedGoogleCerts.certs;
+  }
+
+  const res = await fetch(GOOGLE_SECURETOKEN_CERTS_URL, {
+    signal: AbortSignal.timeout(8000)
+  });
+  if (!res.ok) {
+    throw new Error('Unable to fetch Google public certificates.');
+  }
+  const certs = (await res.json()) as Record<string, string>;
+  const cacheControl = res.headers.get('cache-control') || '';
+  const maxAgeMatch = /max-age=(\d+)/i.exec(cacheControl);
+  const maxAgeSec = maxAgeMatch ? Number(maxAgeMatch[1]) : 3600;
+  cachedGoogleCerts = {
+    certs,
+    expiresAt: now + Math.max(60, maxAgeSec) * 1000
+  };
+  return certs;
+}
+
+async function verifyFirebaseGoogleIdToken(
+  idToken: string
+): Promise<{ email: string; uid: string } | null> {
+  if (!FIREBASE_PROJECT_ID) return null;
+  const parts = idToken.split('.');
+  if (parts.length !== 3) return null;
+  const [headerB64, payloadB64, sigB64] = parts;
+  if (!headerB64 || !payloadB64 || !sigB64) return null;
+
   try {
-    if (!fs.existsSync(ADMIN_AUTH_FILE)) return null;
-    const raw = fs.readFileSync(ADMIN_AUTH_FILE, 'utf-8');
-    const parsed = JSON.parse(raw) as Partial<StoredAdminAuth>;
-    if (
-      typeof parsed.email === 'string' &&
-      typeof parsed.passwordHash === 'string' &&
-      parsed.passwordHash.startsWith('$2')
-    ) {
-      return {
-        email: parsed.email.trim().toLowerCase(),
-        passwordHash: parsed.passwordHash,
-        claimedAt: typeof parsed.claimedAt === 'string' ? parsed.claimedAt : new Date().toISOString(),
-        updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : undefined
-      };
+    const header = JSON.parse(Buffer.from(headerB64, 'base64url').toString('utf-8')) as {
+      alg?: string;
+      kid?: string;
+    };
+    if (header.alg !== 'RS256' || typeof header.kid !== 'string' || !header.kid) {
+      return null;
     }
-    return null;
+
+    let certs = await fetchGoogleSecureTokenCerts(false);
+    let certPem = certs[header.kid];
+    if (!certPem) {
+      certs = await fetchGoogleSecureTokenCerts(true);
+      certPem = certs[header.kid];
+    }
+    if (!certPem || typeof certPem !== 'string') {
+      return null;
+    }
+
+    const signatureValid = crypto
+      .createVerify('RSA-SHA256')
+      .update(`${headerB64}.${payloadB64}`)
+      .verify(certPem, Buffer.from(sigB64, 'base64url'));
+
+    if (!signatureValid) return null;
+
+    const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf-8')) as {
+      aud?: unknown;
+      iss?: unknown;
+      sub?: unknown;
+      exp?: unknown;
+      iat?: unknown;
+      auth_time?: unknown;
+      email?: unknown;
+      email_verified?: unknown;
+      firebase?: { sign_in_provider?: unknown };
+    };
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const expectedIssuer = `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`;
+
+    if (
+      payload.aud !== FIREBASE_PROJECT_ID ||
+      payload.iss !== expectedIssuer ||
+      typeof payload.sub !== 'string' ||
+      payload.sub.length === 0 ||
+      payload.sub.length > 128 ||
+      typeof payload.exp !== 'number' ||
+      payload.exp <= nowSec ||
+      typeof payload.iat !== 'number' ||
+      payload.iat > nowSec + 300 ||
+      typeof payload.auth_time !== 'number' ||
+      payload.auth_time > nowSec + 300 ||
+      payload.email_verified !== true ||
+      typeof payload.email !== 'string' ||
+      payload.firebase?.sign_in_provider !== 'google.com'
+    ) {
+      return null;
+    }
+
+    return {
+      email: payload.email.trim().toLowerCase(),
+      uid: payload.sub
+    };
   } catch {
     return null;
   }
@@ -122,12 +205,6 @@ function writeJsonAtomic(filePath: string, payload: unknown): void {
   const tempPath = `${filePath}.${crypto.randomUUID()}.tmp`;
   fs.writeFileSync(tempPath, JSON.stringify(payload, null, 2), { mode: 0o600 });
   fs.renameSync(tempPath, filePath);
-}
-
-function timingSafeSecretCompare(a: string, b: string): boolean {
-  const digestA = crypto.createHmac('sha256', sessionSecret).update(a).digest();
-  const digestB = crypto.createHmac('sha256', sessionSecret).update(b).digest();
-  return crypto.timingSafeEqual(digestA, digestB);
 }
 
 function signAdminToken(email: string): string {
@@ -371,14 +448,8 @@ function readVisitorLogs(): Array<Record<string, unknown>> {
   }
 }
 
-const loginSchema = z.object({
-  email: z.string().trim().email().max(200),
-  password: z.string().min(1).max(128)
-});
-
-const changePasswordSchema = z.object({
-  currentPassword: z.string().min(1).max(128),
-  newPassword: z.string().min(8).max(128)
+const googleAuthSchema = z.object({
+  idToken: z.string().min(20).max(8192)
 });
 
 const portfolioUpdateSchema = z.object({
@@ -451,79 +522,45 @@ async function startServer(): Promise<void> {
   // Admin Auth Routes
   // ==========================================
   app.get('/api/admin/auth/status', (_req: Request, res: Response) => {
-    const envPassword = getEnvAdminPassword();
-    if (envPassword) {
-      res.json({ mode: 'env', configured: true });
-      return;
-    }
-    const stored = readStoredAdminAuth();
-    if (stored) {
-      res.json({ mode: 'claimed', configured: true });
-      return;
-    }
-    res.json({ mode: 'unconfigured', configured: false });
+    res.json({ mode: 'google', configured: Boolean(FIREBASE_PROJECT_ID) });
   });
 
-  app.post('/api/admin/auth/login', requireSameOriginMutation, async (req: Request, res: Response) => {
+  app.post('/api/admin/auth/google', requireSameOriginMutation, async (req: Request, res: Response) => {
     const clientKey = getClientKey(req);
     const retryAfterSec = getRateLimitRemainingSeconds(clientKey);
     if (retryAfterSec > 0) {
       res.setHeader('Retry-After', String(retryAfterSec));
       res.status(429).json({
-        error: 'Too many failed sign-in attempts. Wait before trying again.'
+        error: 'Too many sign-in attempts. Wait before trying again.'
       });
       return;
     }
 
-    const parsed = loginSchema.safeParse(req.body);
+    const parsed = googleAuthSchema.safeParse(req.body);
     if (!parsed.success) {
-      res.status(400).json({ error: 'Enter both your email address and password.' });
+      res.status(400).json({ error: 'Invalid Google sign-in token.' });
       return;
     }
 
-    const email = parsed.data.email.trim().toLowerCase();
-    const password = parsed.data.password;
-    const envPassword = getEnvAdminPassword();
-
-    if (envPassword) {
-      const singleEmail = getEnvSingleAdminEmail();
-      const emailAllowed = email === singleEmail;
-      const passwordOk = timingSafeSecretCompare(password, envPassword);
-      if (!emailAllowed || !passwordOk) {
-        recordFailedLogin(clientKey);
-        res.status(401).json({ error: 'Invalid credentials.' });
-        return;
-      }
-      clearFailedLogins(clientKey);
-      const token = signAdminToken(singleEmail);
-      setSessionCookie(req, res, token);
-      res.json({ success: true, token, email: singleEmail });
-      return;
-    }
-
-    const stored = readStoredAdminAuth();
-    if (!stored) {
-      await bcrypt.compare(password, DUMMY_BCRYPT_HASH);
+    const verified = await verifyFirebaseGoogleIdToken(parsed.data.idToken);
+    if (!verified) {
       recordFailedLogin(clientKey);
-      res.status(401).json({ error: 'Invalid credentials.' });
+      res.status(401).json({ error: 'Invalid or expired Google session. Please sign in again.' });
       return;
     }
 
-    const emailMatch = email === stored.email;
-    const passwordMatch = await bcrypt.compare(
-      password,
-      emailMatch ? stored.passwordHash : DUMMY_BCRYPT_HASH
-    );
-    if (!emailMatch || !passwordMatch) {
+    if (!isAuthorizedAdminEmail(verified.email)) {
       recordFailedLogin(clientKey);
-      res.status(401).json({ error: 'Invalid credentials.' });
+      res.status(403).json({
+        error: 'This Google account is not authorized to access the studio.'
+      });
       return;
     }
 
     clearFailedLogins(clientKey);
-    const token = signAdminToken(stored.email);
+    const token = signAdminToken(verified.email);
     setSessionCookie(req, res, token);
-    res.json({ success: true, token, email: stored.email });
+    res.json({ success: true, token, email: verified.email });
   });
 
   app.post('/api/admin/auth/logout', requireSameOriginMutation, (req: Request, res: Response) => {
@@ -540,48 +577,6 @@ async function startServer(): Promise<void> {
     }
     res.json({ authenticated: true, email: verified.email, token });
   });
-
-  app.post(
-    '/api/admin/auth/change-password',
-    requireSameOriginMutation,
-    requireAdmin,
-    async (req: AuthenticatedRequest, res: Response) => {
-      if (getEnvAdminPassword()) {
-        res.status(400).json({
-          error: 'Password is managed by environment secrets (ADMIN_PASSWORD).'
-        });
-        return;
-      }
-
-      const parsed = changePasswordSchema.safeParse(req.body);
-      if (!parsed.success) {
-        res.status(400).json({
-          error: 'Provide your current password and a new password of at least 8 characters.'
-        });
-        return;
-      }
-
-      const stored = readStoredAdminAuth();
-      if (!stored) {
-        res.status(404).json({ error: 'Admin credential record not found.' });
-        return;
-      }
-
-      const currentMatch = await bcrypt.compare(parsed.data.currentPassword, stored.passwordHash);
-      if (!currentMatch) {
-        res.status(401).json({ error: 'Current password is incorrect.' });
-        return;
-      }
-
-      const nextHash = await bcrypt.hash(parsed.data.newPassword, 12);
-      writeJsonAtomic(ADMIN_AUTH_FILE, {
-        ...stored,
-        passwordHash: nextHash,
-        updatedAt: new Date().toISOString()
-      });
-      res.json({ success: true });
-    }
-  );
 
   // ==========================================
   // Portfolio State & Media Upload Routes

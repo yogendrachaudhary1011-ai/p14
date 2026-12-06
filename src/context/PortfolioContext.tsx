@@ -1,10 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import {
-  createUserWithEmailAndPassword,
   onAuthStateChanged,
-  sendEmailVerification,
-  sendPasswordResetEmail,
-  signInWithEmailAndPassword,
+  signInWithPopup,
   signOut,
   User
 } from 'firebase/auth';
@@ -31,6 +28,7 @@ import {
   db,
   FIREBASE_DATABASE_ID,
   FIREBASE_PROJECT_ID,
+  googleProvider,
   isAdminEmail,
   isBootstrappedAdminUser
 } from '../firebase';
@@ -46,7 +44,7 @@ import {
   fetchPortfolioFromStudioServer,
   fetchStudioAuthStatus,
   fetchStudioSession,
-  loginStudioAdmin,
+  loginStudioAdminWithGoogle,
   logoutStudioAdmin,
   savePortfolioToStudioServer,
   setStudioAuthToken,
@@ -87,29 +85,10 @@ interface PortfolioContextType {
     extraRemovedUrls?: string[]
   ) => Promise<{ success: boolean; deletedMediaCount?: number; error?: string }>;
   studioAuthMode: StudioAuthMode;
-  pendingVerificationEmail: string | null;
-  loginWithEmailPassword: (
-    email: string,
-    password: string
-  ) => Promise<{
+  loginWithGoogle: () => Promise<{
     success: boolean;
-    needsVerification?: boolean;
     error?: string;
   }>;
-  registerAdminWithEmailPassword: (
-    email: string,
-    password: string
-  ) => Promise<{
-    success: boolean;
-    needsVerification?: boolean;
-    providerDisabled?: boolean;
-    error?: string;
-  }>;
-  resendVerificationEmail: () => Promise<{ success: boolean; error?: string }>;
-  refreshAdminVerification: () => Promise<{ verified: boolean; error?: string }>;
-  sendAdminPasswordReset: (
-    email: string
-  ) => Promise<{ success: boolean; providerDisabled?: boolean; error?: string }>;
   logout: () => Promise<void>;
   updateSettings: (newSettings: Partial<SiteSettings>) => void;
   replaceSettingMedia: (
@@ -294,8 +273,6 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [isAdmin, setIsAdmin] = useState<boolean>(false);
   const [adminUser, setAdminUser] = useState<string | null>(null);
   const [studioAuthMode, setStudioAuthMode] = useState<StudioAuthMode>('loading');
-  const [pendingVerificationEmail, setPendingVerificationEmail] = useState<string | null>(null);
-  const [authSyncNonce, setAuthSyncNonce] = useState<number>(0);
   const [authReady, setAuthReady] = useState<boolean>(false);
   const [isFirebaseConnected, setIsFirebaseConnected] = useState<boolean>(false);
   const [isMigratedToFirebase, setIsMigratedToFirebase] = useState<boolean>(false);
@@ -503,13 +480,12 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       ]);
       if (!active) return;
 
-      setStudioAuthMode(status ? status.mode : 'claimed');
+      setStudioAuthMode(status ? status.mode : 'google');
 
       let activeToken = studioTokenRef.current;
       if (session.authenticated && session.token) {
         studioTokenRef.current = session.token;
         activeToken = session.token;
-        setPendingVerificationEmail(null);
         setIsAdmin(true);
         setAdminUser(session.email || 'Admin');
         setAuthReady(true);
@@ -561,19 +537,34 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const firebaseAdmin = await checkIsAdminUser(user);
       if (!active) return;
 
+      if (user && !firebaseAdmin) {
+        try {
+          await signOut(auth);
+        } catch {
+          // Ignore signOut errors for unauthorized accounts
+        }
+      }
+
+      if (firebaseAdmin && user && !studioTokenRef.current) {
+        try {
+          const idToken = await user.getIdToken();
+          const serverAuth = await loginStudioAdminWithGoogle(idToken);
+          if (!active) return;
+          if (serverAuth.success && serverAuth.token) {
+            studioTokenRef.current = serverAuth.token;
+          }
+        } catch {
+          // Allow Firestore admin access even if studio server token exchange fails
+        }
+      }
+
       firebaseAdminRef.current = firebaseAdmin;
       const effectiveAdmin = firebaseAdmin || Boolean(studioTokenRef.current);
       setIsAdmin(effectiveAdmin);
       if (firebaseAdmin) {
         setAdminUser(user?.email || 'Admin');
-        setPendingVerificationEmail(null);
       } else if (!studioTokenRef.current) {
         setAdminUser(null);
-        if (user && !user.emailVerified && isAdminEmail(user.email)) {
-          setPendingVerificationEmail(user.email || null);
-        } else {
-          setPendingVerificationEmail(null);
-        }
       }
       setAuthReady(true);
 
@@ -673,7 +664,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       unsubscribeAuth();
       if (unsubscribeSnapshot) unsubscribeSnapshot();
     };
-  }, [authSyncNonce]);
+  }, []);
 
   const syncAllToFirebase = useCallback(
     async (options?: { markMigrated?: boolean }): Promise<{
@@ -820,18 +811,6 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     };
   };
 
-  const isProviderDisabledError = (error: unknown): boolean => {
-    const errObj = error as { code?: string; message?: string };
-    const code = errObj?.code || '';
-    const msg = errObj?.message || '';
-    return (
-      code === 'auth/operation-not-allowed' ||
-      code === 'auth/admin-restricted-operation' ||
-      msg.includes('PASSWORD_LOGIN_DISABLED') ||
-      msg.includes('OPERATION_NOT_ALLOWED')
-    );
-  };
-
   const applyServerSnapshotAfterAuth = async (token: string) => {
     const serverSnap = await fetchPortfolioFromStudioServer(token);
     if (!serverSnap || !serverSnap.persisted) return;
@@ -856,211 +835,79 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setCloudSaveError(null);
   };
 
-  const loginWithEmailPassword = async (
-    email: string,
-    password: string
-  ): Promise<{
+  const loginWithGoogle = async (): Promise<{
     success: boolean;
-    needsVerification?: boolean;
     error?: string;
   }> => {
-    const normalizedEmail = email.trim().toLowerCase();
-    if (!normalizedEmail || !password) {
-      return { success: false, error: 'Enter both your email address and password.' };
-    }
-
-    // Primary authentication against Studio Server (works without Firebase Email/Password provider)
-    const serverAuth = await loginStudioAdmin(normalizedEmail, password);
-    if (serverAuth.success && serverAuth.token) {
-      studioTokenRef.current = serverAuth.token;
-      setPendingVerificationEmail(null);
-      setIsAdmin(true);
-      setAdminUser(serverAuth.email || normalizedEmail);
-      await applyServerSnapshotAfterAuth(serverAuth.token);
-      return { success: true };
-    }
-
-    // Fallback to Firebase Auth if server route is unavailable (e.g. pure static hosting)
-    if (serverAuth.error === 'Unable to reach the portfolio server.') {
-      try {
-        const cred = await signInWithEmailAndPassword(auth, normalizedEmail, password);
-        const allowed = await checkIsAdminUser(cred.user);
-        if (allowed) {
-          firebaseAdminRef.current = true;
-          setPendingVerificationEmail(null);
-          return { success: true };
-        }
-        if (!cred.user.emailVerified && isAdminEmail(cred.user.email)) {
-          setPendingVerificationEmail(cred.user.email || normalizedEmail);
-          return {
-            success: false,
-            needsVerification: true,
-            error: 'Verify your email address via the link sent to your inbox to unlock the admin studio.'
-          };
-        }
+    try {
+      const cred = await signInWithPopup(auth, googleProvider);
+      const allowed = await checkIsAdminUser(cred.user);
+      if (!allowed) {
         await signOut(auth);
         return {
           success: false,
-          error: `Account (${cred.user?.email || normalizedEmail}) is not authorized as a portfolio administrator.`
-        };
-      } catch {
-        return { success: false, error: 'Unable to sign in. Check your email and password.' };
-      }
-    }
-
-    void fetchStudioAuthStatus().then((status) => {
-      if (status) setStudioAuthMode(status.mode);
-    });
-
-    return {
-      success: false,
-      error: serverAuth.error || 'Invalid admin email or password.'
-    };
-  };
-
-  const registerAdminWithEmailPassword = async (
-    email: string,
-    password: string
-  ): Promise<{
-    success: boolean;
-    needsVerification?: boolean;
-    providerDisabled?: boolean;
-    error?: string;
-  }> => {
-    const normalizedEmail = email.trim().toLowerCase();
-    if (!normalizedEmail) {
-      return { success: false, error: 'Enter your authorized admin email address.' };
-    }
-    if (!isAdminEmail(normalizedEmail)) {
-      return {
-        success: false,
-        error: 'Only authorized portfolio administrator email addresses can create an admin login.'
-      };
-    }
-    if (password.length < 8) {
-      return { success: false, error: 'Choose a password with at least 8 characters.' };
-    }
-
-    try {
-      const cred = await createUserWithEmailAndPassword(auth, normalizedEmail, password);
-      try {
-        await sendEmailVerification(cred.user);
-      } catch {
-        // User can resend verification from the pending screen
-      }
-      setPendingVerificationEmail(cred.user.email || normalizedEmail);
-      return { success: false, needsVerification: true };
-    } catch (error) {
-      if (isProviderDisabledError(error)) {
-        return {
-          success: false,
-          providerDisabled: true,
-          error:
-            'Email/Password sign-in is disabled on this Firebase project. Enable the Email/Password provider in Firebase Console first.'
+          error: 'This Google account is not authorized to access the studio.'
         };
       }
-      const code = (error as { code?: string })?.code;
-      if (code === 'auth/email-already-in-use') {
-        return {
-          success: false,
-          error:
-            'An account with this email already exists. Switch to Sign In, or click "Forgot or set password?" to set a password via email.'
-        };
-      }
-      if (code === 'auth/weak-password') {
-        return { success: false, error: 'Password is too weak. Use at least 8 characters.' };
-      }
-      const message = error instanceof Error ? error.message : 'Could not create admin login.';
-      return { success: false, error: message };
-    }
-  };
 
-  const resendVerificationEmail = async (): Promise<{ success: boolean; error?: string }> => {
-    const current = auth.currentUser;
-    if (!current) {
-      return { success: false, error: 'Sign in first to send a verification email.' };
-    }
-    try {
-      await sendEmailVerification(current);
-      return { success: true };
-    } catch (error) {
-      const code = (error as { code?: string })?.code;
-      if (code === 'auth/too-many-requests') {
-        return {
-          success: false,
-          error: 'Verification email was sent recently. Check your inbox or wait a minute.'
-        };
-      }
-      return {
-        success: false,
-        error: error instanceof Error ? error.message : 'Failed to send verification email.'
-      };
-    }
-  };
+      const idToken = await cred.user.getIdToken();
+      const serverAuth = await loginStudioAdminWithGoogle(idToken);
 
-  const refreshAdminVerification = async (): Promise<{ verified: boolean; error?: string }> => {
-    const current = auth.currentUser;
-    if (!current) {
-      return { verified: false, error: 'No active admin session. Please sign in again.' };
-    }
-    try {
-      await current.reload();
-      await current.getIdToken(true);
-      const allowed = await checkIsAdminUser(current);
-      if (allowed) {
+      if (serverAuth.success && serverAuth.token) {
+        studioTokenRef.current = serverAuth.token;
+        firebaseAdminRef.current = true;
         setIsAdmin(true);
-        setAdminUser(current.email || 'Admin');
-        setPendingVerificationEmail(null);
-        setAuthSyncNonce((n) => n + 1);
-        return { verified: true };
+        setAdminUser(serverAuth.email || cred.user.email || 'Admin');
+        await applyServerSnapshotAfterAuth(serverAuth.token);
+        return { success: true };
       }
-      return {
-        verified: false,
-        error: 'Email is not verified yet. Open the verification link in your inbox, then try again.'
-      };
-    } catch (error) {
-      return {
-        verified: false,
-        error: error instanceof Error ? error.message : 'Failed to refresh verification status.'
-      };
-    }
-  };
 
-  const sendAdminPasswordReset = async (
-    email: string
-  ): Promise<{ success: boolean; providerDisabled?: boolean; error?: string }> => {
-    const normalizedEmail = email.trim().toLowerCase();
-    if (!normalizedEmail) {
-      return { success: false, error: 'Enter your admin email address first.' };
-    }
-    if (!isAdminEmail(normalizedEmail)) {
+      if (serverAuth.unauthorized) {
+        await signOut(auth);
+        return {
+          success: false,
+          error: serverAuth.error || 'This Google account is not authorized to access the studio.'
+        };
+      }
+
+      if (serverAuth.error === 'Unable to reach the portfolio server.') {
+        firebaseAdminRef.current = true;
+        setIsAdmin(true);
+        setAdminUser(cred.user.email || 'Admin');
+        return { success: true };
+      }
+
+      await signOut(auth);
       return {
         success: false,
-        error: 'Only authorized portfolio administrator email addresses can reset access here.'
+        error: serverAuth.error || 'Google sign-in could not be verified.'
       };
-    }
-    try {
-      await sendPasswordResetEmail(auth, normalizedEmail);
-      return { success: true };
     } catch (error) {
-      if (isProviderDisabledError(error)) {
+      const code = (error as { code?: string })?.code || '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        return { success: false, error: 'Google sign-in was cancelled.' };
+      }
+      if (code === 'auth/popup-blocked') {
         return {
           success: false,
-          providerDisabled: true,
-          error:
-            'Email/Password sign-in is disabled on this Firebase project. Enable the Email/Password provider in Firebase Console first.'
+          error: 'Pop-up was blocked by your browser. Allow pop-ups for this site and try again.'
         };
       }
-      const code = (error as { code?: string })?.code;
-      if (code === 'auth/user-not-found') {
+      if (code === 'auth/unauthorized-domain') {
         return {
           success: false,
-          error: 'Invalid credentials.'
+          error: 'This domain is not authorized for Google Sign-In in Firebase Authentication.'
+        };
+      }
+      if (code === 'auth/operation-not-allowed') {
+        return {
+          success: false,
+          error: 'Google Sign-In is not enabled in Firebase Authentication.'
         };
       }
       return {
         success: false,
-        error: error instanceof Error ? error.message : 'Failed to send password reset email.'
+        error: 'Unable to sign in with Google. Try again.'
       };
     }
   };
@@ -1077,7 +924,6 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setStudioAuthToken(null);
     setCloudSaveStatus('idle');
     setCloudSaveError(null);
-    setPendingVerificationEmail(null);
     setIsAdmin(false);
     setAdminUser(null);
   };
@@ -1609,12 +1455,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         seedMigratedDataToFirebase,
         saveProjectsNow,
         studioAuthMode,
-        pendingVerificationEmail,
-        loginWithEmailPassword,
-        registerAdminWithEmailPassword,
-        resendVerificationEmail,
-        refreshAdminVerification,
-        sendAdminPasswordReset,
+        loginWithGoogle,
         logout,
         updateSettings,
         replaceSettingMedia,
