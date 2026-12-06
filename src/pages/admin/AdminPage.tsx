@@ -335,7 +335,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
         const baseError = result.error || 'Incorrect email or password.';
         setLoginError(
           studioAuthMode === 'env'
-            ? `${baseError} Make sure the password matches ADMIN_PASSWORD in AI Studio Settings → Secrets.`
+            ? `${baseError} Open AI Studio Settings (gear icon) → Secrets, set ADMIN_PASSWORD to your chosen password (or delete ADMIN_PASSWORD to create one right here), then refresh this page.`
             : baseError
         );
       }
