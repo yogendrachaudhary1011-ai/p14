@@ -128,8 +128,6 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
     syncAllToFirebase,
     seedMigratedDataToFirebase,
     saveProjectsNow,
-    studioAuthMode,
-    claimAdminPassword,
     loginWithEmailPassword,
     logout,
     updateSettings,
@@ -163,10 +161,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
   // Login state (Studio Email & Password Auth)
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
-  const [loginConfirmPassword, setLoginConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loginError, setLoginError] = useState('');
-  const [loginNotice, setLoginNotice] = useState('');
   const [isLoggingIn, setIsLoggingIn] = useState(false);
 
   // Confirmation dialog modal state
@@ -295,36 +291,16 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
     e.preventDefault();
     if (isLoggingIn) return;
     setLoginError('');
-    setLoginNotice('');
-
-    const isClaimMode = studioAuthMode === 'claim_required';
-    if (isClaimMode) {
-      if (loginPassword.length < 8) {
-        setLoginError('Password must be at least 8 characters long.');
-        return;
-      }
-      if (loginPassword !== loginConfirmPassword) {
-        setLoginError('Passwords do not match.');
-        return;
-      }
-    }
 
     setIsLoggingIn(true);
     try {
-      const result = isClaimMode
-        ? await claimAdminPassword(loginEmail, loginPassword)
-        : await loginWithEmailPassword(loginEmail, loginPassword);
+      const result = await loginWithEmailPassword(loginEmail, loginPassword);
 
       if (result.success) {
         setLoginError('');
-        setLoginNotice('');
         setLoginEmail('');
         setLoginPassword('');
-        setLoginConfirmPassword('');
         showNotice('Signed in to Portfolio Studio.');
-      } else if ('claimRequired' in result && result.claimRequired) {
-        setLoginError('');
-        setLoginNotice('No admin account exists yet. Create the single admin login below.');
       } else {
         setLoginError(result.error || 'Invalid credentials.');
       }
@@ -529,25 +505,16 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
 
           <div className="admin-login-card">
             <div className="admin-eyebrow mb-2">
-              <LockKeyhole size={14} /> {studioAuthMode === 'claim_required' ? 'ONE-TIME ADMIN SETUP' : 'PRIVATE WORKSPACE'}
+              <LockKeyhole size={14} /> PRIVATE WORKSPACE
             </div>
             <h1>
-              {studioAuthMode === 'claim_required' ? 'Create admin login' : 'Sign in'}
-              <span>.</span>
+              Sign in<span>.</span>
             </h1>
             <p className="admin-login-intro">
-              {studioAuthMode === 'claim_required'
-                ? 'Create the single administrator email and password for this panel. Only one admin login can exist.'
-                : 'Enter your administrator email and password to open the studio.'}
+              Enter your administrator email and password to open the studio.
             </p>
 
             {loginError && <div className="admin-login-error">{loginError}</div>}
-
-            {loginNotice && (
-              <div className="mb-4 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-200 leading-relaxed">
-                {loginNotice}
-              </div>
-            )}
 
             <form className="admin-login-form" autoComplete="off" onSubmit={(e) => void handleEmailAuthSubmit(e)}>
                 <div>
@@ -561,26 +528,21 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                     required
                     value={loginEmail}
                     onChange={(e) => setLoginEmail(e.target.value)}
-                    placeholder="name@example.com"
                     className="admin-login-input"
                   />
                 </div>
 
                 <div>
-                  <label htmlFor="admin-login-password">
-                    {studioAuthMode === 'claim_required' ? 'Choose password' : 'Password'}
-                  </label>
+                  <label htmlFor="admin-login-password">Password</label>
                   <div className="relative">
                     <input
                       id="admin-login-password"
                       name="studio_password"
                       type={showPassword ? 'text' : 'password'}
-                      autoComplete={studioAuthMode === 'claim_required' ? 'new-password' : 'off'}
+                      autoComplete="off"
                       required
-                      minLength={studioAuthMode === 'claim_required' ? 8 : undefined}
                       value={loginPassword}
                       onChange={(e) => setLoginPassword(e.target.value)}
-                      placeholder={studioAuthMode === 'claim_required' ? 'Create a password (8+ characters)' : 'Enter your password'}
                       className="admin-login-input pr-10"
                     />
                     <button
@@ -594,49 +556,23 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                   </div>
                 </div>
 
-                {studioAuthMode === 'claim_required' && (
-                  <div>
-                    <label htmlFor="admin-login-confirm">Confirm password</label>
-                    <input
-                      id="admin-login-confirm"
-                      name="studio_confirm_password"
-                      type={showPassword ? 'text' : 'password'}
-                      autoComplete="new-password"
-                      required
-                      minLength={8}
-                      value={loginConfirmPassword}
-                      onChange={(e) => setLoginConfirmPassword(e.target.value)}
-                      placeholder="Re-enter your password"
-                      className="admin-login-input"
-                    />
-                  </div>
-                )}
-
                 <button
                   type="submit"
-                  disabled={isLoggingIn || studioAuthMode === 'loading'}
+                  disabled={isLoggingIn}
                   className="admin-login-submit cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {isLoggingIn ? (
-                    <span>
-                      {studioAuthMode === 'claim_required' ? 'Creating admin login…' : 'Signing in…'}
-                    </span>
-                  ) : studioAuthMode === 'loading' ? (
-                    <span>Checking studio…</span>
+                    <span>Signing in…</span>
                   ) : (
                     <>
-                      <span>
-                        {studioAuthMode === 'claim_required' ? 'Create Admin Login' : 'Sign in to Studio'}
-                      </span>
+                      <span>Sign in to Studio</span>
                       <ArrowUpRight size={17} />
                     </>
                   )}
                 </button>
 
                 <p className="text-[11px] text-zinc-500 text-center pt-1">
-                  {studioAuthMode === 'claim_required'
-                    ? 'One-time setup · Only one single admin account can be created'
-                    : 'Protected session · Single admin account only'}
+                  Protected session
                 </p>
               </form>
 

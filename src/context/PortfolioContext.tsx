@@ -42,7 +42,6 @@ import {
   subscribeToPortfolioFirestore
 } from '../utils/firebaseService';
 import {
-  claimStudioAdmin,
   deleteMediaFromStudioServer,
   fetchPortfolioFromStudioServer,
   fetchStudioAuthStatus,
@@ -89,16 +88,11 @@ interface PortfolioContextType {
   ) => Promise<{ success: boolean; deletedMediaCount?: number; error?: string }>;
   studioAuthMode: StudioAuthMode;
   pendingVerificationEmail: string | null;
-  claimAdminPassword: (
-    email: string,
-    password: string
-  ) => Promise<{ success: boolean; error?: string }>;
   loginWithEmailPassword: (
     email: string,
     password: string
   ) => Promise<{
     success: boolean;
-    claimRequired?: boolean;
     needsVerification?: boolean;
     error?: string;
   }>;
@@ -862,36 +856,11 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setCloudSaveError(null);
   };
 
-  const claimAdminPassword = async (
-    email: string,
-    password: string
-  ): Promise<{ success: boolean; error?: string }> => {
-    const normalizedEmail = email.trim().toLowerCase();
-    const res = await claimStudioAdmin(normalizedEmail, password);
-    if (!res.success || !res.token) {
-      if (res.alreadyConfigured) {
-        const status = await fetchStudioAuthStatus();
-        setStudioAuthMode(status ? status.mode : 'claimed');
-        return loginWithEmailPassword(normalizedEmail, password);
-      }
-      return { success: false, error: res.error || 'Could not set admin password.' };
-    }
-
-    studioTokenRef.current = res.token;
-    setStudioAuthMode('claimed');
-    setPendingVerificationEmail(null);
-    setIsAdmin(true);
-    setAdminUser(res.email || normalizedEmail);
-    await applyServerSnapshotAfterAuth(res.token);
-    return { success: true };
-  };
-
   const loginWithEmailPassword = async (
     email: string,
     password: string
   ): Promise<{
     success: boolean;
-    claimRequired?: boolean;
     needsVerification?: boolean;
     error?: string;
   }> => {
@@ -909,15 +878,6 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setAdminUser(serverAuth.email || normalizedEmail);
       await applyServerSnapshotAfterAuth(serverAuth.token);
       return { success: true };
-    }
-
-    if (serverAuth.claimRequired) {
-      setStudioAuthMode('claim_required');
-      return {
-        success: false,
-        claimRequired: true,
-        error: serverAuth.error
-      };
     }
 
     // Fallback to Firebase Auth if server route is unavailable (e.g. pure static hosting)
@@ -1095,7 +1055,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (code === 'auth/user-not-found') {
         return {
           success: false,
-          error: 'No account exists for this email yet. Switch to "Create Login" to set your password.'
+          error: 'Invalid credentials.'
         };
       }
       return {
@@ -1650,7 +1610,6 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         saveProjectsNow,
         studioAuthMode,
         pendingVerificationEmail,
-        claimAdminPassword,
         loginWithEmailPassword,
         registerAdminWithEmailPassword,
         resendVerificationEmail,

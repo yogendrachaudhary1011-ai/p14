@@ -7,7 +7,7 @@ import {
   VisitorLog
 } from '../types';
 
-export type StudioAuthMode = 'loading' | 'env' | 'claimed' | 'claim_required';
+export type StudioAuthMode = 'loading' | 'env' | 'claimed' | 'unconfigured';
 
 export interface StudioPortfolioPayload {
   settings: SiteSettings;
@@ -44,7 +44,7 @@ export async function fetchStudioAuthStatus(): Promise<{
     if (
       data.mode === 'env' ||
       data.mode === 'claimed' ||
-      data.mode === 'claim_required'
+      data.mode === 'unconfigured'
     ) {
       return { mode: data.mode, configured: Boolean(data.configured) };
     }
@@ -93,46 +93,6 @@ export async function logoutStudioAdmin(): Promise<void> {
   }
 }
 
-export async function claimStudioAdmin(
-  email: string,
-  password: string
-): Promise<{
-  success: boolean;
-  token?: string;
-  email?: string;
-  alreadyConfigured?: boolean;
-  error?: string;
-}> {
-  try {
-    const res = await fetch('/api/admin/auth/claim', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'XMLHttpRequest'
-      },
-      body: JSON.stringify({ email, password })
-    });
-    const data = (await res.json()) as {
-      success?: boolean;
-      token?: string;
-      email?: string;
-      error?: string;
-    };
-    if (!res.ok || !data.token) {
-      return {
-        success: false,
-        alreadyConfigured: res.status === 409,
-        error: data.error || 'Could not set up admin login.'
-      };
-    }
-    setStudioAuthToken(data.token);
-    return { success: true, token: data.token, email: data.email };
-  } catch {
-    return { success: false, error: 'Unable to reach the portfolio server.' };
-  }
-}
-
 export async function loginStudioAdmin(
   email: string,
   password: string
@@ -140,7 +100,6 @@ export async function loginStudioAdmin(
   success: boolean;
   token?: string;
   email?: string;
-  claimRequired?: boolean;
   error?: string;
 }> {
   try {
@@ -157,14 +116,12 @@ export async function loginStudioAdmin(
       success?: boolean;
       token?: string;
       email?: string;
-      code?: string;
       error?: string;
     };
     if (!res.ok || !data.token) {
       return {
         success: false,
-        claimRequired: data.code === 'CLAIM_REQUIRED',
-        error: data.error || 'Invalid email or password.'
+        error: data.error || 'Invalid credentials.'
       };
     }
     setStudioAuthToken(data.token);

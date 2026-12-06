@@ -371,14 +371,9 @@ function readVisitorLogs(): Array<Record<string, unknown>> {
   }
 }
 
-const claimOrLoginSchema = z.object({
+const loginSchema = z.object({
   email: z.string().trim().email().max(200),
   password: z.string().min(1).max(128)
-});
-
-const claimSchema = z.object({
-  email: z.string().trim().email().max(200),
-  password: z.string().min(8).max(128)
 });
 
 const changePasswordSchema = z.object({
@@ -466,50 +461,7 @@ async function startServer(): Promise<void> {
       res.json({ mode: 'claimed', configured: true });
       return;
     }
-    res.json({ mode: 'claim_required', configured: false });
-  });
-
-  app.post('/api/admin/auth/claim', requireSameOriginMutation, async (req: Request, res: Response) => {
-    if (getEnvAdminPassword() || readStoredAdminAuth()) {
-      res.status(409).json({
-        error: 'An admin login already exists. Only one admin account is allowed.'
-      });
-      return;
-    }
-
-    const parsed = claimSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({
-        error: 'Enter a valid email and a password of at least 8 characters.'
-      });
-      return;
-    }
-
-    const email = parsed.data.email.trim().toLowerCase();
-
-    try {
-      const passwordHash = await bcrypt.hash(parsed.data.password, 12);
-      const record: StoredAdminAuth = {
-        email,
-        passwordHash,
-        claimedAt: new Date().toISOString()
-      };
-      ensureDir(DATA_DIR);
-      fs.writeFileSync(ADMIN_AUTH_FILE, JSON.stringify(record, null, 2), {
-        flag: 'wx',
-        mode: 0o600
-      });
-      const token = signAdminToken(email);
-      setSessionCookie(req, res, token);
-      res.status(201).json({ success: true, token, email });
-    } catch (err: unknown) {
-      const code = (err as { code?: string })?.code;
-      if (code === 'EEXIST') {
-        res.status(409).json({ error: 'An admin login already exists. Only one admin account is allowed.' });
-        return;
-      }
-      res.status(500).json({ error: 'Unable to create admin login.' });
-    }
+    res.json({ mode: 'unconfigured', configured: false });
   });
 
   app.post('/api/admin/auth/login', requireSameOriginMutation, async (req: Request, res: Response) => {
@@ -523,7 +475,7 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const parsed = claimOrLoginSchema.safeParse(req.body);
+    const parsed = loginSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Enter both your email address and password.' });
       return;
@@ -551,10 +503,9 @@ async function startServer(): Promise<void> {
 
     const stored = readStoredAdminAuth();
     if (!stored) {
-      res.status(409).json({
-        code: 'CLAIM_REQUIRED',
-        error: 'Studio password has not been configured yet.'
-      });
+      await bcrypt.compare(password, DUMMY_BCRYPT_HASH);
+      recordFailedLogin(clientKey);
+      res.status(401).json({ error: 'Invalid credentials.' });
       return;
     }
 
