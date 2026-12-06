@@ -4,6 +4,7 @@ import { Header } from './components/layout/Header';
 import { Footer } from './components/layout/Footer';
 import { HomePage } from './pages/HomePage';
 import { installVisitorActivityListeners, recordVisitorPageVisit } from './utils/visitorTracking';
+import { isStudioRoute } from './utils/adminRoute';
 
 // Code-split secondary routes so the initial landing page bundle is minimal and renders instantly
 const ProjectsPage = lazy(() => import('./pages/ProjectsPage').then((m) => ({ default: m.ProjectsPage })));
@@ -123,7 +124,7 @@ export const App: React.FC = () => {
 
   const matchedProject = findProjectByPath(normalized);
   const isCaseStudy = !!matchedProject;
-  const isAdminView = normalized.startsWith('/admin');
+  const isAdminView = isStudioRoute(normalized);
 
   useEffect(() => {
     if (isAdminView) return;
@@ -189,6 +190,12 @@ export const App: React.FC = () => {
     setMeta('meta[property="og:description"]', pageDescription);
     setMeta('meta[name="twitter:title"]', pageTitle);
     setMeta('meta[name="twitter:description"]', pageDescription);
+    setMeta(
+      'meta[name="robots"]',
+      isAdminView
+        ? 'noindex, nofollow, noarchive'
+        : 'index,follow,max-image-preview:large,max-snippet:-1,max-video-preview:-1'
+    );
   }, [isAdminView, isKnownRoute, matchedProject, normalized, settings.brandName, settings.seo?.description, settings.seo?.title, settings.siteTitle]);
 
   const renderRoute = () => {
@@ -259,7 +266,7 @@ export const App: React.FC = () => {
       <div id="siteContent">
         {renderRoute()}
       </div>
-      {!isAdminView && <Footer onNavigate={navigate} />}
+      {!isAdminView && <Footer />}
     </div>
   );
 };

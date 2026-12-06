@@ -169,8 +169,7 @@ const STORAGE_KEYS = {
   PROJECTS: 'yc_portfolio_projects_v8',
   EXPERIENCE: 'yc_portfolio_experience_v3',
   EDUCATION: 'yc_portfolio_education_v2',
-  MEDIA: 'yc_portfolio_media_v3',
-  AUTH: 'yc_portfolio_admin_auth'
+  MEDIA: 'yc_portfolio_media_v3'
 };
 
 const sanitizeLegacyMediaUrls = <T,>(input: T): T => {
@@ -519,7 +518,6 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setPendingVerificationEmail(null);
         setIsAdmin(true);
         setAdminUser(session.email || 'Admin');
-        safeStorage.setItem(STORAGE_KEYS.AUTH, 'true');
         setAuthReady(true);
       }
 
@@ -575,7 +573,6 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (firebaseAdmin) {
         setAdminUser(user?.email || 'Admin');
         setPendingVerificationEmail(null);
-        safeStorage.setItem(STORAGE_KEYS.AUTH, 'true');
       } else if (!studioTokenRef.current) {
         setAdminUser(null);
         if (user && !user.emailVerified && isAdminEmail(user.email)) {
@@ -583,7 +580,6 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         } else {
           setPendingVerificationEmail(null);
         }
-        safeStorage.removeItem(STORAGE_KEYS.AUTH);
       }
       setAuthReady(true);
 
@@ -886,7 +882,6 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setPendingVerificationEmail(null);
     setIsAdmin(true);
     setAdminUser(res.email || normalizedEmail);
-    safeStorage.setItem(STORAGE_KEYS.AUTH, 'true');
     await applyServerSnapshotAfterAuth(res.token);
     return { success: true };
   };
@@ -912,7 +907,6 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setPendingVerificationEmail(null);
       setIsAdmin(true);
       setAdminUser(serverAuth.email || normalizedEmail);
-      safeStorage.setItem(STORAGE_KEYS.AUTH, 'true');
       await applyServerSnapshotAfterAuth(serverAuth.token);
       return { success: true };
     }
@@ -1057,7 +1051,6 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setIsAdmin(true);
         setAdminUser(current.email || 'Admin');
         setPendingVerificationEmail(null);
-        safeStorage.setItem(STORAGE_KEYS.AUTH, 'true');
         setAuthSyncNonce((n) => n + 1);
         return { verified: true };
       }
@@ -1127,7 +1120,6 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setPendingVerificationEmail(null);
     setIsAdmin(false);
     setAdminUser(null);
-    safeStorage.removeItem(STORAGE_KEYS.AUTH);
   };
 
   const updateSettings = (newSettings: Partial<SiteSettings>) => {

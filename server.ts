@@ -15,47 +15,36 @@ const UPLOADS_DIR = path.resolve(ROOT_DIR, 'public', 'uploads');
 const ADMIN_AUTH_FILE = path.resolve(DATA_DIR, 'admin-auth.json');
 const PORTFOLIO_STATE_FILE = path.resolve(DATA_DIR, 'portfolio-state.json');
 const VISITOR_LOGS_FILE = path.resolve(DATA_DIR, 'visitor-logs.json');
-const SESSION_SECRET_FILE = path.resolve(DATA_DIR, '.session-secret');
+const LEGACY_SESSION_SECRET_FILE = path.resolve(DATA_DIR, '.session-secret');
 const SEED_SNAPSHOT_FILE = path.resolve(ROOT_DIR, 'src', 'data', 'migratedSnapshot.json');
 
 const SESSION_COOKIE_NAME = 'yc_studio_session';
 const TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
-const RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;
-const MAX_LOGIN_FAILURES = 15;
+const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
+const MAX_LOGIN_FAILURES = 6;
 
 const DEFAULT_ADMIN_EMAILS = new Set([
   'yogendrachaudhary1011@gmail.com',
   'zanewick123@gmail.com'
 ]);
 
+// Keep session signing key in memory (or process.env.SESSION_SECRET) and remove any legacy disk key file
 function resolveSessionSecret(): string {
-  const fromEnv = process.env.SESSION_SECRET?.trim();
-  if (fromEnv && fromEnv.length >= 16) return fromEnv;
   try {
-    if (fs.existsSync(SESSION_SECRET_FILE)) {
-      const existing = fs.readFileSync(SESSION_SECRET_FILE, 'utf-8').trim();
-      if (existing.length >= 32) return existing;
+    if (fs.existsSync(LEGACY_SESSION_SECRET_FILE)) {
+      fs.unlinkSync(LEGACY_SESSION_SECRET_FILE);
     }
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
-    }
-    const generated = crypto.randomBytes(32).toString('hex');
-    fs.writeFileSync(SESSION_SECRET_FILE, generated, { flag: 'wx', mode: 0o600 });
-    return generated;
   } catch {
-    try {
-      if (fs.existsSync(SESSION_SECRET_FILE)) {
-        const existing = fs.readFileSync(SESSION_SECRET_FILE, 'utf-8').trim();
-        if (existing.length >= 32) return existing;
-      }
-    } catch {
-      // Fallback to ephemeral key
-    }
-    return crypto.randomBytes(32).toString('hex');
+    // Ignore cleanup errors
   }
+  const fromEnv = process.env.SESSION_SECRET?.trim();
+  if (fromEnv && fromEnv.length >= 32) return fromEnv;
+  return crypto.randomBytes(32).toString('hex');
 }
 
 const sessionSecret = resolveSessionSecret();
+// Precomputed dummy bcrypt hash used to keep failed login timing uniform and prevent email enumeration
+const DUMMY_BCRYPT_HASH = bcrypt.hashSync(crypto.randomBytes(24).toString('hex'), 12);
 
 interface StoredAdminAuth {
   email: string;
@@ -242,6 +231,48 @@ function clearSessionCookie(req: Request, res: Response): void {
   });
 }
 
+function getExpectedHost(req: Request): string {
+  const forwardedHost = req.headers['x-forwarded-host'];
+  if (typeof forwardedHost === 'string' && forwardedHost.trim()) {
+    return forwardedHost.split(',')[0].trim().toLowerCase();
+  }
+  return (req.headers.host || '').trim().toLowerCase();
+}
+
+function isSameHostHeaderUrl(rawUrl: string | undefined, expectedHost: string): boolean {
+  if (!rawUrl || !expectedHost) return false;
+  try {
+    return new URL(rawUrl).host.toLowerCase() === expectedHost;
+  } catch {
+    return false;
+  }
+}
+
+function requireSameOriginMutation(req: Request, res: Response, next: NextFunction): void {
+  const expectedHost = getExpectedHost(req);
+  const origin = req.headers.origin;
+  const referer = req.headers.referer;
+
+  if (typeof origin === 'string' && !isSameHostHeaderUrl(origin, expectedHost)) {
+    res.status(403).json({ error: 'Forbidden cross-origin request.' });
+    return;
+  }
+  if (!origin && typeof referer === 'string' && !isSameHostHeaderUrl(referer, expectedHost)) {
+    res.status(403).json({ error: 'Forbidden cross-origin request.' });
+    return;
+  }
+
+  const hasBearer = Boolean(
+    typeof req.headers.authorization === 'string' && req.headers.authorization.startsWith('Bearer ')
+  );
+  if (!hasBearer && req.headers['x-requested-with'] !== 'XMLHttpRequest') {
+    res.status(403).json({ error: 'Missing required request header.' });
+    return;
+  }
+
+  next();
+}
+
 function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
   const token = extractSessionToken(req);
   const verified = verifyAdminToken(token);
@@ -260,14 +291,15 @@ function getClientKey(req: Request): string {
   return firstForwarded || req.ip || 'unknown';
 }
 
-function isRateLimited(clientKey: string): boolean {
+function getRateLimitRemainingSeconds(clientKey: string): number {
   const record = loginAttempts.get(clientKey);
-  if (!record) return false;
+  if (!record) return 0;
   if (Date.now() > record.resetAt) {
     loginAttempts.delete(clientKey);
-    return false;
+    return 0;
   }
-  return record.count >= MAX_LOGIN_FAILURES;
+  if (record.count < MAX_LOGIN_FAILURES) return 0;
+  return Math.max(1, Math.ceil((record.resetAt - Date.now()) / 1000));
 }
 
 function recordFailedLogin(clientKey: string): void {
@@ -408,6 +440,17 @@ async function startServer(): Promise<void> {
   app.disable('x-powered-by');
   app.use(cookieParser());
   app.use(express.json({ limit: '15mb' }));
+  app.use((_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    next();
+  });
+  app.use('/api/admin', (_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('Cache-Control', 'no-store, private');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+    next();
+  });
 
   app.use('/uploads', express.static(UPLOADS_DIR, { maxAge: '365d' }));
 
@@ -428,7 +471,7 @@ async function startServer(): Promise<void> {
     res.json({ mode: 'claim_required', configured: false });
   });
 
-  app.post('/api/admin/auth/claim', async (req: Request, res: Response) => {
+  app.post('/api/admin/auth/claim', requireSameOriginMutation, async (req: Request, res: Response) => {
     if (getEnvAdminPassword() || readStoredAdminAuth()) {
       res.status(409).json({
         error: 'Admin password is already configured. Sign in using your email and password.'
@@ -477,11 +520,13 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.post('/api/admin/auth/login', async (req: Request, res: Response) => {
+  app.post('/api/admin/auth/login', requireSameOriginMutation, async (req: Request, res: Response) => {
     const clientKey = getClientKey(req);
-    if (isRateLimited(clientKey)) {
+    const retryAfterSec = getRateLimitRemainingSeconds(clientKey);
+    if (retryAfterSec > 0) {
+      res.setHeader('Retry-After', String(retryAfterSec));
       res.status(429).json({
-        error: 'Too many failed login attempts. Wait a few minutes before trying again.'
+        error: 'Too many failed sign-in attempts. Wait before trying again.'
       });
       return;
     }
@@ -497,14 +542,11 @@ async function startServer(): Promise<void> {
     const envPassword = getEnvAdminPassword();
 
     if (envPassword) {
-      if (!isAllowedAdminEmail(email)) {
+      const emailAllowed = isAllowedAdminEmail(email);
+      const passwordOk = timingSafeSecretCompare(password, envPassword);
+      if (!emailAllowed || !passwordOk) {
         recordFailedLogin(clientKey);
-        res.status(403).json({ error: 'This email is not authorized for admin access.' });
-        return;
-      }
-      if (!timingSafeSecretCompare(password, envPassword)) {
-        recordFailedLogin(clientKey);
-        res.status(401).json({ error: 'Incorrect password.' });
+        res.status(401).json({ error: 'Invalid credentials.' });
         return;
       }
       clearFailedLogins(clientKey);
@@ -518,21 +560,19 @@ async function startServer(): Promise<void> {
     if (!stored) {
       res.status(409).json({
         code: 'CLAIM_REQUIRED',
-        error: 'No admin password has been set yet. Complete the first-time password setup.'
+        error: 'Studio password has not been configured yet.'
       });
       return;
     }
 
-    const emailMatch = email === stored.email || (isAllowedAdminEmail(email) && email === stored.email);
-    if (!emailMatch) {
+    const emailMatch = email === stored.email;
+    const passwordMatch = await bcrypt.compare(
+      password,
+      emailMatch ? stored.passwordHash : DUMMY_BCRYPT_HASH
+    );
+    if (!emailMatch || !passwordMatch) {
       recordFailedLogin(clientKey);
-      res.status(403).json({ error: 'This email is not authorized for admin access.' });
-      return;
-    }
-    const passwordMatch = await bcrypt.compare(password, stored.passwordHash);
-    if (!passwordMatch) {
-      recordFailedLogin(clientKey);
-      res.status(401).json({ error: 'Incorrect password.' });
+      res.status(401).json({ error: 'Invalid credentials.' });
       return;
     }
 
@@ -542,7 +582,7 @@ async function startServer(): Promise<void> {
     res.json({ success: true, token, email: stored.email });
   });
 
-  app.post('/api/admin/auth/logout', (req: Request, res: Response) => {
+  app.post('/api/admin/auth/logout', requireSameOriginMutation, (req: Request, res: Response) => {
     clearSessionCookie(req, res);
     res.json({ success: true });
   });
@@ -559,6 +599,7 @@ async function startServer(): Promise<void> {
 
   app.post(
     '/api/admin/auth/change-password',
+    requireSameOriginMutation,
     requireAdmin,
     async (req: AuthenticatedRequest, res: Response) => {
       if (getEnvAdminPassword()) {
@@ -607,6 +648,7 @@ async function startServer(): Promise<void> {
     const persisted = fs.existsSync(PORTFOLIO_STATE_FILE);
 
     if (admin) {
+      res.setHeader('Cache-Control', 'no-store, private');
       res.json({ ...state, persisted });
       return;
     }
@@ -621,7 +663,7 @@ async function startServer(): Promise<void> {
     });
   });
 
-  app.put('/api/portfolio', requireAdmin, (req: Request, res: Response) => {
+  app.put('/api/portfolio', requireSameOriginMutation, requireAdmin, (req: Request, res: Response) => {
     const parsed = portfolioUpdateSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid portfolio payload structure.' });
@@ -643,6 +685,7 @@ async function startServer(): Promise<void> {
 
   app.post(
     '/api/admin/upload',
+    requireSameOriginMutation,
     requireAdmin,
     upload.single('file'),
     (req: Request, res: Response) => {
@@ -672,7 +715,7 @@ async function startServer(): Promise<void> {
     }
   );
 
-  app.delete('/api/admin/upload', requireAdmin, (req: Request, res: Response) => {
+  app.delete('/api/admin/upload', requireSameOriginMutation, requireAdmin, (req: Request, res: Response) => {
     const parsed = deleteUploadSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid delete media payload.' });
@@ -717,10 +760,11 @@ async function startServer(): Promise<void> {
   });
 
   app.get('/api/visitors', requireAdmin, (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store, private');
     res.json({ logs: readVisitorLogs() });
   });
 
-  app.delete('/api/visitors', requireAdmin, (_req: Request, res: Response) => {
+  app.delete('/api/visitors', requireSameOriginMutation, requireAdmin, (_req: Request, res: Response) => {
     writeJsonAtomic(VISITOR_LOGS_FILE, []);
     res.json({ success: true });
   });

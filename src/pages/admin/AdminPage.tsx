@@ -46,7 +46,6 @@ import {
   Layers,
   LayoutDashboard,
   LockKeyhole,
-  Mail,
   Menu,
   Monitor,
   Palette,
@@ -130,11 +129,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
     seedMigratedDataToFirebase,
     saveProjectsNow,
     studioAuthMode,
-    pendingVerificationEmail,
     claimAdminPassword,
     loginWithEmailPassword,
-    resendVerificationEmail,
-    refreshAdminVerification,
     logout,
     updateSettings,
     replaceSettingMedia,
@@ -165,7 +161,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
   // Login state (Studio Email & Password Auth)
-  const [loginEmail, setLoginEmail] = useState('yogendrachaudhary1011@gmail.com');
+  const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [loginConfirmPassword, setLoginConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -327,51 +323,9 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
         showNotice('Signed in to Portfolio Studio.');
       } else if ('claimRequired' in result && result.claimRequired) {
         setLoginError('');
-        setLoginNotice('First-time setup required. Set your admin password below to unlock the studio.');
-      } else if ('needsVerification' in result && result.needsVerification) {
-        setLoginNotice('Verification email sent. Check your inbox and verify to continue.');
-        setLoginError('');
+        setLoginNotice('First-time setup required. Set your studio password below.');
       } else {
-        const baseError = result.error || 'Incorrect email or password.';
-        setLoginError(
-          studioAuthMode === 'env'
-            ? `${baseError} Open AI Studio Settings (gear icon) → Secrets, set ADMIN_PASSWORD to your chosen password (or delete ADMIN_PASSWORD to create one right here), then refresh this page.`
-            : baseError
-        );
-      }
-    } finally {
-      setIsLoggingIn(false);
-    }
-  };
-
-  const handleResendVerification = async () => {
-    if (isLoggingIn) return;
-    setIsLoggingIn(true);
-    setLoginError('');
-    setLoginNotice('');
-    try {
-      const res = await resendVerificationEmail();
-      if (res.success) {
-        setLoginNotice('Verification link sent. Open the link in your email, then click Refresh.');
-      } else {
-        setLoginError(res.error || 'Failed to resend verification email.');
-      }
-    } finally {
-      setIsLoggingIn(false);
-    }
-  };
-
-  const handleCheckVerification = async () => {
-    if (isLoggingIn) return;
-    setIsLoggingIn(true);
-    setLoginError('');
-    setLoginNotice('');
-    try {
-      const res = await refreshAdminVerification();
-      if (res.verified) {
-        showNotice('Email verified. Portfolio Studio unlocked!');
-      } else {
-        setLoginError(res.error || 'Email is not verified yet.');
+        setLoginError(result.error || 'Invalid credentials.');
       }
     } finally {
       setIsLoggingIn(false);
@@ -596,15 +550,16 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
 
             <form className="admin-login-form" onSubmit={(e) => void handleEmailAuthSubmit(e)}>
                 <div>
-                  <label htmlFor="admin-login-email">Admin email</label>
+                  <label htmlFor="admin-login-email">Email</label>
                   <input
                     id="admin-login-email"
                     type="email"
                     autoComplete="email"
+                    autoFocus
                     required
                     value={loginEmail}
                     onChange={(e) => setLoginEmail(e.target.value)}
-                    placeholder="yogendrachaudhary1011@gmail.com"
+                    placeholder="name@example.com"
                     className="admin-login-input"
                   />
                 </div>
@@ -618,7 +573,6 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                       id="admin-login-password"
                       type={showPassword ? 'text' : 'password'}
                       autoComplete={studioAuthMode === 'claim_required' ? 'new-password' : 'current-password'}
-                      autoFocus
                       required
                       minLength={studioAuthMode === 'claim_required' ? 8 : undefined}
                       value={loginPassword}
@@ -676,9 +630,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                 </button>
 
                 <p className="text-[11px] text-zinc-500 text-center pt-1">
-                  {studioAuthMode === 'env'
-                    ? 'Uses your ADMIN_PASSWORD secret · stays signed in after login'
-                    : 'Stays signed in automatically across page reloads'}
+                  Protected session · Authorized access only
                 </p>
               </form>
 

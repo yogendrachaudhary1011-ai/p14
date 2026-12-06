@@ -60,7 +60,10 @@ export async function fetchStudioSession(): Promise<{
   token?: string;
 }> {
   try {
-    const res = await fetch('/api/admin/auth/session', { credentials: 'same-origin' });
+    const res = await fetch('/api/admin/auth/session', {
+      credentials: 'same-origin',
+      headers: { 'X-Requested-With': 'XMLHttpRequest' }
+    });
     if (!res.ok) return { authenticated: false };
     const data = (await res.json()) as {
       authenticated?: boolean;
@@ -82,7 +85,8 @@ export async function logoutStudioAdmin(): Promise<void> {
   try {
     await fetch('/api/admin/auth/logout', {
       method: 'POST',
-      credentials: 'same-origin'
+      credentials: 'same-origin',
+      headers: { 'X-Requested-With': 'XMLHttpRequest' }
     });
   } catch {
     // Ignore transient network errors on logout
@@ -103,7 +107,10 @@ export async function claimStudioAdmin(
     const res = await fetch('/api/admin/auth/claim', {
       method: 'POST',
       credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest'
+      },
       body: JSON.stringify({ email, password })
     });
     const data = (await res.json()) as {
@@ -140,7 +147,10 @@ export async function loginStudioAdmin(
     const res = await fetch('/api/admin/auth/login', {
       method: 'POST',
       credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest'
+      },
       body: JSON.stringify({ email, password })
     });
     const data = (await res.json()) as {
@@ -198,6 +208,7 @@ export async function savePortfolioToStudioServer(
       credentials: 'same-origin',
       headers: {
         'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
         Authorization: `Bearer ${token}`
       },
       body: JSON.stringify({
@@ -228,7 +239,10 @@ export async function uploadMediaToStudioServer(
     const res = await fetch('/api/admin/upload', {
       method: 'POST',
       credentials: 'same-origin',
-      headers: { Authorization: `Bearer ${token}` },
+      headers: {
+        'X-Requested-With': 'XMLHttpRequest',
+        Authorization: `Bearer ${token}`
+      },
       body: formData
     });
     const data = (await res.json()) as { url?: string; error?: string };
@@ -253,6 +267,7 @@ export async function deleteMediaFromStudioServer(
       credentials: 'same-origin',
       headers: {
         'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
         Authorization: `Bearer ${token}`
       },
       body: JSON.stringify({ urls: localUploadUrls })
@@ -304,7 +319,10 @@ export async function clearVisitorLogsInStudioServer(
     const res = await fetch('/api/visitors', {
       method: 'DELETE',
       credentials: 'same-origin',
-      headers: { Authorization: `Bearer ${token}` }
+      headers: {
+        'X-Requested-With': 'XMLHttpRequest',
+        Authorization: `Bearer ${token}`
+      }
     });
     const data = (await res.json()) as { success?: boolean; error?: string };
     if (!res.ok || !data.success) {

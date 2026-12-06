@@ -2,6 +2,7 @@ import { VisitorActivity, VisitorLog, VisitorPageVisit } from '../types';
 import { upsertVisitorSessionInFirestore } from './firebaseService';
 import { upsertVisitorToStudioServer } from './studioServerService';
 import { safeStorage } from './storage';
+import { isStudioRoute } from './adminRoute';
 
 const VISITOR_LOGS_STORAGE_KEY = 'yc_portfolio_visitor_logs_v1';
 const SESSION_ID_STORAGE_KEY = 'yc_visitor_session_id_v1';
@@ -360,7 +361,7 @@ function scheduleFirestoreSync(immediate = false): void {
 export async function recordVisitorPageVisit(pagePath = '/', pageLabel?: string): Promise<void> {
   if (typeof window === 'undefined') return;
   const cleanPath = (pagePath || '/').trim() || '/';
-  if (cleanPath.startsWith('/admin')) return;
+  if (isStudioRoute(cleanPath)) return;
 
   try {
     const session = await ensureSession(cleanPath);
@@ -415,7 +416,7 @@ export async function trackVisitorActivity(
     pagePath ||
     `${window.location.pathname || '/'}${window.location.hash || ''}` ||
     '/';
-  if (activePath.startsWith('/admin')) return;
+  if (isStudioRoute(activePath)) return;
 
   try {
     const session = await ensureSession(activePath);
@@ -473,7 +474,7 @@ export function installVisitorActivityListeners(): () => void {
   }
 
   const handleClick = (event: MouseEvent) => {
-    if ((window.location.pathname || '/').startsWith('/admin')) return;
+    if (isStudioRoute(window.location.pathname || '/')) return;
     const target = event.target as Element | null;
     if (!target) return;
 
@@ -590,7 +591,7 @@ export function installVisitorActivityListeners(): () => void {
   };
 
   const handlePlay = (event: Event) => {
-    if ((window.location.pathname || '/').startsWith('/admin')) return;
+    if (isStudioRoute(window.location.pathname || '/')) return;
     const video = event.target as HTMLVideoElement | null;
     if (!video || video.tagName !== 'VIDEO') return;
     // Only record user-initiated or unmuted plays, or initial about video watch once
@@ -603,7 +604,7 @@ export function installVisitorActivityListeners(): () => void {
 
   const handlePointerDown = (event: PointerEvent) => {
     if (recordedIdCardInteraction) return;
-    if ((window.location.pathname || '/').startsWith('/admin')) return;
+    if (isStudioRoute(window.location.pathname || '/')) return;
     const target = event.target as Element | null;
     if (target?.closest('.id-card')) {
       recordedIdCardInteraction = true;
@@ -613,7 +614,7 @@ export function installVisitorActivityListeners(): () => void {
   };
 
   const handlePageHide = () => {
-    if ((window.location.pathname || '/').startsWith('/admin')) return;
+    if (isStudioRoute(window.location.pathname || '/')) return;
     if (syncTimer !== null) {
       window.clearTimeout(syncTimer);
       syncTimer = null;

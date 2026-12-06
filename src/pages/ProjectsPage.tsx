@@ -3,6 +3,7 @@ import { usePortfolio } from '../context/PortfolioContext';
 import { initialSiteSettings } from '../data/initialData';
 import { getInstantFallbackSvg } from '../utils/media';
 import { useCompressedLandingImage } from '../utils/landingMediaCompression';
+import { STUDIO_PATH } from '../utils/adminRoute';
 
 const ProjectGridCover: React.FC<{
   src?: string;
@@ -133,7 +134,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ onNavigate }) => {
               </p>
               {isAdmin && (
                 <button
-                  onClick={() => onNavigate('/admin')}
+                  onClick={() => onNavigate(STUDIO_PATH)}
                   style={{
                     padding: '10px 20px',
                     background: '#f37021',

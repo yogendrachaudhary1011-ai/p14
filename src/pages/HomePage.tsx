@@ -11,6 +11,7 @@ import {
   useCompressedLandingImage
 } from '../utils/landingMediaCompression';
 import { useInView } from '../hooks/useInView';
+import { STUDIO_PATH } from '../utils/adminRoute';
 
 interface HomePageProps {
   onNavigate: (path: string) => void;
@@ -339,7 +340,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
                 </p>
                 {isAdmin && (
                   <button
-                    onClick={() => onNavigate('/admin')}
+                    onClick={() => onNavigate(STUDIO_PATH)}
                     style={{
                       padding: '10px 20px',
                       background: '#f37021',
