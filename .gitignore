@@ -9,5 +9,5 @@ node_modules/
 dist/
 build/
 .firebase/
-data/
+/data/
 public/uploads/

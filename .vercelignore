@@ -1,9 +1,9 @@
 server.ts
-data/
-public/uploads/
-assets/
-scripts/
-supabase/
+/data/
+/public/uploads/
+/assets/
+/scripts/
+/supabase/
 .playwright-cli/
 .aistudio/
 firestore.rules.test.ts
