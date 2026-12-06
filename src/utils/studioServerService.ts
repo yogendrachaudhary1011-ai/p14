@@ -89,15 +89,47 @@ export async function logoutStudioAdmin(): Promise<void> {
   }
 }
 
-export async function loginStudioAdminWithGoogle(
-  idToken: string
-): Promise<{
+export interface StudioGoogleAuthResult {
   success: boolean;
   token?: string;
   email?: string;
   unauthorized?: boolean;
+  serverUnavailable?: boolean;
   error?: string;
-}> {
+}
+
+export function interpretStudioGoogleAuthResponse(
+  status: number,
+  contentType: string | null,
+  data: { token?: string; email?: string; error?: string } | null
+): StudioGoogleAuthResult {
+  const normalizedType = (contentType || '').toLowerCase();
+  if (status === 404 || status === 405 || !normalizedType.includes('application/json')) {
+    return {
+      success: false,
+      serverUnavailable: true,
+      error: 'Unable to reach the portfolio server.'
+    };
+  }
+
+  const parsed = data || {};
+  if (status < 200 || status >= 300 || !parsed.token) {
+    const errMsg = parsed.error || '';
+    const isEmailUnauthorized =
+      status === 403 && !/cross-origin|request header/i.test(errMsg);
+    return {
+      success: false,
+      unauthorized: isEmailUnauthorized,
+      error: errMsg || 'Google sign-in could not be verified.'
+    };
+  }
+
+  return { success: true, token: parsed.token, email: parsed.email };
+}
+
+export async function loginStudioAdminWithGoogle(
+  idToken: string
+): Promise<StudioGoogleAuthResult> {
   try {
     const res = await fetch('/api/admin/auth/google', {
       method: 'POST',
@@ -108,23 +140,31 @@ export async function loginStudioAdminWithGoogle(
       },
       body: JSON.stringify({ idToken })
     });
-    const data = (await res.json()) as {
+    const contentType = res.headers.get('content-type');
+    let data: {
       success?: boolean;
       token?: string;
       email?: string;
       error?: string;
-    };
-    if (!res.ok || !data.token) {
-      return {
-        success: false,
-        unauthorized: res.status === 403,
-        error: data.error || 'Google sign-in could not be verified.'
-      };
+    } | null = null;
+    if ((contentType || '').toLowerCase().includes('application/json')) {
+      try {
+        data = (await res.json()) as typeof data;
+      } catch {
+        data = null;
+      }
     }
-    setStudioAuthToken(data.token);
-    return { success: true, token: data.token, email: data.email };
+    const result = interpretStudioGoogleAuthResponse(res.status, contentType, data);
+    if (result.success && result.token) {
+      setStudioAuthToken(result.token);
+    }
+    return result;
   } catch {
-    return { success: false, error: 'Unable to reach the portfolio server.' };
+    return {
+      success: false,
+      serverUnavailable: true,
+      error: 'Unable to reach the portfolio server.'
+    };
   }
 }
 

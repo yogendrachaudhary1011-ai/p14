@@ -284,6 +284,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const studioTokenRef = useRef<string | null>(null);
   const firebaseAdminRef = useRef<boolean>(false);
   const serverPersistedRef = useRef<boolean>(false);
+  const googleLoginInFlightRef = useRef<boolean>(false);
   const hasUnsavedChanges = useRef(false);
   const localChangeVersion = useRef(0);
   const autoMigrationAttempted = useRef(false);
@@ -545,7 +546,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
       }
 
-      if (firebaseAdmin && user && !studioTokenRef.current) {
+      if (firebaseAdmin && user && !studioTokenRef.current && !googleLoginInFlightRef.current) {
         try {
           const idToken = await user.getIdToken();
           const serverAuth = await loginStudioAdminWithGoogle(idToken);
@@ -648,14 +649,20 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
       // Only attach live onSnapshot listeners when auth is ready and user is authenticated admin
       if (admin && loadRes.connected) {
-        unsubscribeSnapshot = subscribeToPortfolioFirestore((partial) => {
-          if (!active || hasUnsavedChanges.current) return;
-          if (partial.settings) setSettings(mergeSiteSettings(partial.settings));
-          if (partial.projects) setProjects(partial.projects);
-          if (partial.experience) setExperience(partial.experience);
-          if (partial.education) setEducation(partial.education);
-          if (partial.media) setMedia(partial.media);
-        });
+        unsubscribeSnapshot = subscribeToPortfolioFirestore(
+          (partial) => {
+            if (!active || hasUnsavedChanges.current) return;
+            if (partial.settings) setSettings(mergeSiteSettings(partial.settings));
+            if (partial.projects) setProjects(partial.projects);
+            if (partial.experience) setExperience(partial.experience);
+            if (partial.education) setEducation(partial.education);
+            if (partial.media) setMedia(partial.media);
+          },
+          (msg) => {
+            if (!active) return;
+            console.warn('Firestore realtime sync notice:', msg);
+          }
+        );
       }
     });
 
@@ -839,6 +846,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     success: boolean;
     error?: string;
   }> => {
+    googleLoginInFlightRef.current = true;
     try {
       const cred = await signInWithPopup(auth, googleProvider);
       const allowed = await checkIsAdminUser(cred.user);
@@ -870,7 +878,10 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         };
       }
 
-      if (serverAuth.error === 'Unable to reach the portfolio server.') {
+      if (
+        serverAuth.serverUnavailable ||
+        serverAuth.error === 'Unable to reach the portfolio server.'
+      ) {
         firebaseAdminRef.current = true;
         setIsAdmin(true);
         setAdminUser(cred.user.email || 'Admin');
@@ -890,7 +901,13 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (code === 'auth/popup-blocked') {
         return {
           success: false,
-          error: 'Pop-up was blocked by your browser. Allow pop-ups for this site and try again.'
+          error: 'Pop-up was blocked by your browser. Allow pop-ups or open the studio in a new tab.'
+        };
+      }
+      if (code === 'auth/operation-not-supported-in-this-environment') {
+        return {
+          success: false,
+          error: 'Google sign-in popup is restricted inside this embedded frame. Open the studio in a new tab to sign in.'
         };
       }
       if (code === 'auth/unauthorized-domain') {
@@ -905,10 +922,19 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           error: 'Google Sign-In is not enabled in Firebase Authentication.'
         };
       }
+      if (code === 'auth/network-request-failed') {
+        return {
+          success: false,
+          error: 'Network error contacting Google Sign-In. Check your connection and try again.'
+        };
+      }
+      console.warn('Google sign-in error:', code || error);
       return {
         success: false,
-        error: 'Unable to sign in with Google. Try again.'
+        error: code ? `Unable to sign in with Google (${code}).` : 'Unable to sign in with Google. Try again.'
       };
+    } finally {
+      googleLoginInFlightRef.current = false;
     }
   };
 

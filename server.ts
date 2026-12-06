@@ -306,33 +306,46 @@ function clearSessionCookie(req: Request, res: Response): void {
   });
 }
 
-function getExpectedHost(req: Request): string {
-  const forwardedHost = req.headers['x-forwarded-host'];
-  if (typeof forwardedHost === 'string' && forwardedHost.trim()) {
-    return forwardedHost.split(',')[0].trim().toLowerCase();
-  }
-  return (req.headers.host || '').trim().toLowerCase();
+function normalizeHostValue(rawHost: string): string {
+  return rawHost.trim().toLowerCase().replace(/:(80|443)$/, '');
 }
 
-function isSameHostHeaderUrl(rawUrl: string | undefined, expectedHost: string): boolean {
-  if (!rawUrl || !expectedHost) return false;
+function getExpectedHosts(req: Request): Set<string> {
+  const hosts = new Set<string>();
+  const forwardedHost = req.headers['x-forwarded-host'];
+  if (typeof forwardedHost === 'string' && forwardedHost.trim()) {
+    for (const part of forwardedHost.split(',')) {
+      const normalized = normalizeHostValue(part);
+      if (normalized) hosts.add(normalized);
+    }
+  }
+  if (typeof req.headers.host === 'string' && req.headers.host.trim()) {
+    const normalized = normalizeHostValue(req.headers.host);
+    if (normalized) hosts.add(normalized);
+  }
+  return hosts;
+}
+
+function isSameHostHeaderUrl(rawUrl: string | undefined, expectedHosts: Set<string>): boolean {
+  if (!rawUrl || expectedHosts.size === 0) return false;
   try {
-    return new URL(rawUrl).host.toLowerCase() === expectedHost;
+    const parsedHost = normalizeHostValue(new URL(rawUrl).host);
+    return expectedHosts.has(parsedHost);
   } catch {
     return false;
   }
 }
 
 function requireSameOriginMutation(req: Request, res: Response, next: NextFunction): void {
-  const expectedHost = getExpectedHost(req);
+  const expectedHosts = getExpectedHosts(req);
   const origin = req.headers.origin;
   const referer = req.headers.referer;
 
-  if (typeof origin === 'string' && !isSameHostHeaderUrl(origin, expectedHost)) {
+  if (typeof origin === 'string' && !isSameHostHeaderUrl(origin, expectedHosts)) {
     res.status(403).json({ error: 'Forbidden cross-origin request.' });
     return;
   }
-  if (!origin && typeof referer === 'string' && !isSameHostHeaderUrl(referer, expectedHost)) {
+  if (!origin && typeof referer === 'string' && !isSameHostHeaderUrl(referer, expectedHosts)) {
     res.status(403).json({ error: 'Forbidden cross-origin request.' });
     return;
   }
@@ -506,7 +519,7 @@ async function startServer(): Promise<void> {
   app.use(express.json({ limit: '15mb' }));
   app.use((_req: Request, res: Response, next: NextFunction) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     next();
   });
   app.use('/api/admin', (_req: Request, res: Response, next: NextFunction) => {
@@ -731,4 +744,6 @@ async function startServer(): Promise<void> {
   });
 }
 
-void startServer();
+if (!process.env.VERCEL) {
+  void startServer();
+}

@@ -12,9 +12,19 @@ const AboutPage = lazy(() => import('./pages/AboutPage').then((m) => ({ default:
 const DynamicCase = lazy(() => import('./pages/case-studies/DynamicCase').then((m) => ({ default: m.DynamicCase })));
 const AdminPage = lazy(() => import('./pages/admin/AdminPage').then((m) => ({ default: m.AdminPage })));
 
-const PageFallback = () => (
-  <div className="min-h-[40vh] flex items-center justify-center py-16" aria-busy="true" aria-label="Loading page">
-    <div className="w-5 h-5 border-2 border-white/10 border-t-[#f37021] rounded-full animate-spin" />
+const PageFallback: React.FC<{ label?: string; fullScreen?: boolean }> = ({
+  label = 'Loading page…',
+  fullScreen = false
+}) => (
+  <div
+    className={`${
+      fullScreen ? 'min-h-screen bg-[#0b0c10]' : 'min-h-[40vh]'
+    } flex flex-col items-center justify-center gap-3 py-16 text-zinc-400`}
+    aria-busy="true"
+    aria-label="Loading page"
+  >
+    <div className="w-6 h-6 border-2 border-white/15 border-t-[#f37021] rounded-full animate-spin" />
+    <span className="text-xs font-mono tracking-wider uppercase text-zinc-400">{label}</span>
   </div>
 );
 
@@ -201,7 +211,7 @@ export const App: React.FC = () => {
   const renderRoute = () => {
     if (isAdminView) {
       return (
-        <Suspense fallback={<PageFallback />}>
+        <Suspense fallback={<PageFallback label="Loading studio…" fullScreen />}>
           <AdminPage onNavigate={navigate} />
         </Suspense>
       );

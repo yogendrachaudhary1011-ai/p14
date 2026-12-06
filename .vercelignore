@@ -1,0 +1,11 @@
+server.ts
+data/
+public/uploads/
+assets/
+scripts/
+supabase/
+.playwright-cli/
+.aistudio/
+firestore.rules.test.ts
+DRAFT_firestore.rules
+security_spec.md

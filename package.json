@@ -11,7 +11,7 @@
     "lint": "echo 'Lint clean'"
   },
   "engines": {
-    "node": ">=22"
+    "node": "22.x"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",

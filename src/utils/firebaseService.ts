@@ -571,8 +571,15 @@ export async function saveFullPortfolioToFirestore(
 }
 
 export function subscribeToPortfolioFirestore(
-  onUpdate: (partial: Partial<PortfolioSnapshot>) => void
+  onUpdate: (partial: Partial<PortfolioSnapshot>) => void,
+  onListenerError?: (message: string) => void
 ): () => void {
+  const reportListenerError = (error: unknown, path: string) => {
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn(`Firestore listener notice (${path}):`, message);
+    onListenerError?.(message);
+  };
+
   const unsubSettings = onSnapshot(
     doc(db, 'siteSettings', 'primary'),
     (snap) => {
@@ -580,7 +587,7 @@ export function subscribeToPortfolioFirestore(
         onUpdate({ settings: normalizeDocData<SiteSettings>(snap.data()) });
       }
     },
-    (error) => handleFirestoreError(error, OperationType.GET, 'siteSettings/primary')
+    (error) => reportListenerError(error, 'siteSettings/primary')
   );
 
   const unsubProjects = onSnapshot(
@@ -591,7 +598,7 @@ export function subscribeToPortfolioFirestore(
         .sort((a, b) => (a.order ?? a.displayOrder ?? 999) - (b.order ?? b.displayOrder ?? 999));
       if (list.length > 0) onUpdate({ projects: list });
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, 'projects')
+    (error) => reportListenerError(error, 'projects')
   );
 
   const unsubExperience = onSnapshot(
@@ -602,7 +609,7 @@ export function subscribeToPortfolioFirestore(
         .sort((a, b) => (a.order ?? 999) - (b.order ?? 999));
       if (list.length > 0) onUpdate({ experience: list });
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, 'experience')
+    (error) => reportListenerError(error, 'experience')
   );
 
   const unsubEducation = onSnapshot(
@@ -613,7 +620,7 @@ export function subscribeToPortfolioFirestore(
         .sort((a, b) => (a.order ?? 999) - (b.order ?? 999));
       if (list.length > 0) onUpdate({ education: list });
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, 'education')
+    (error) => reportListenerError(error, 'education')
   );
 
   const unsubMedia = onSnapshot(
@@ -624,7 +631,7 @@ export function subscribeToPortfolioFirestore(
         .sort((a, b) => new Date(b.uploadedAt).getTime() - new Date(a.uploadedAt).getTime());
       onUpdate({ media: list });
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, 'media')
+    (error) => reportListenerError(error, 'media')
   );
 
   return () => {
