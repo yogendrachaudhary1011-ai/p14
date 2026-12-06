@@ -22,11 +22,7 @@ const SESSION_COOKIE_NAME = 'yc_studio_session';
 const TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
 const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
 const MAX_LOGIN_FAILURES = 6;
-
-const DEFAULT_ADMIN_EMAILS = new Set([
-  'yogendrachaudhary1011@gmail.com',
-  'zanewick123@gmail.com'
-]);
+const DEFAULT_SINGLE_ADMIN_EMAIL = 'yogendrachaudhary1011@gmail.com';
 
 // Keep session signing key in memory (or process.env.SESSION_SECRET) and remove any legacy disk key file
 function resolveSessionSecret(): string {
@@ -74,26 +70,28 @@ function ensureDir(dirPath: string): void {
   }
 }
 
-function getAllowedEmails(): Set<string> {
-  const allowed = new Set(DEFAULT_ADMIN_EMAILS);
+function getEnvSingleAdminEmail(): string {
   const envEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase();
   if (envEmail) {
-    for (const part of envEmail.split(',')) {
-      const cleaned = part.trim().toLowerCase();
-      if (cleaned) allowed.add(cleaned);
-    }
+    const first = envEmail.split(',')[0]?.trim().toLowerCase();
+    if (first) return first;
   }
-  return allowed;
-}
-
-function isAllowedAdminEmail(email: string): boolean {
-  const normalized = email.trim().toLowerCase();
-  if (!normalized) return false;
-  return getAllowedEmails().has(normalized);
+  return DEFAULT_SINGLE_ADMIN_EMAIL;
 }
 
 function getEnvAdminPassword(): string {
   return process.env.ADMIN_PASSWORD?.trim() || '';
+}
+
+function isAuthorizedAdminEmail(email: string): boolean {
+  const normalized = email.trim().toLowerCase();
+  if (!normalized) return false;
+  if (getEnvAdminPassword()) {
+    return normalized === getEnvSingleAdminEmail();
+  }
+  const stored = readStoredAdminAuth();
+  if (!stored) return false;
+  return normalized === stored.email;
 }
 
 function readStoredAdminAuth(): StoredAdminAuth | null {
@@ -175,7 +173,7 @@ function verifyAdminToken(token: string | undefined | null): { email: string } |
       typeof parsed.email !== 'string' ||
       typeof parsed.exp !== 'number' ||
       Date.now() > parsed.exp ||
-      !isAllowedAdminEmail(parsed.email)
+      !isAuthorizedAdminEmail(parsed.email)
     ) {
       return null;
     }
@@ -474,7 +472,7 @@ async function startServer(): Promise<void> {
   app.post('/api/admin/auth/claim', requireSameOriginMutation, async (req: Request, res: Response) => {
     if (getEnvAdminPassword() || readStoredAdminAuth()) {
       res.status(409).json({
-        error: 'Admin password is already configured. Sign in using your email and password.'
+        error: 'An admin login already exists. Only one admin account is allowed.'
       });
       return;
     }
@@ -482,18 +480,12 @@ async function startServer(): Promise<void> {
     const parsed = claimSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({
-        error: 'Enter a valid admin email and a password of at least 8 characters.'
+        error: 'Enter a valid email and a password of at least 8 characters.'
       });
       return;
     }
 
     const email = parsed.data.email.trim().toLowerCase();
-    if (!isAllowedAdminEmail(email)) {
-      res.status(403).json({
-        error: 'This email is not in the authorized portfolio administrator list.'
-      });
-      return;
-    }
 
     try {
       const passwordHash = await bcrypt.hash(parsed.data.password, 12);
@@ -513,10 +505,10 @@ async function startServer(): Promise<void> {
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code;
       if (code === 'EEXIST') {
-        res.status(409).json({ error: 'Admin password was already set. Please sign in.' });
+        res.status(409).json({ error: 'An admin login already exists. Only one admin account is allowed.' });
         return;
       }
-      res.status(500).json({ error: 'Unable to initialize admin credentials.' });
+      res.status(500).json({ error: 'Unable to create admin login.' });
     }
   });
 
@@ -542,7 +534,8 @@ async function startServer(): Promise<void> {
     const envPassword = getEnvAdminPassword();
 
     if (envPassword) {
-      const emailAllowed = isAllowedAdminEmail(email);
+      const singleEmail = getEnvSingleAdminEmail();
+      const emailAllowed = email === singleEmail;
       const passwordOk = timingSafeSecretCompare(password, envPassword);
       if (!emailAllowed || !passwordOk) {
         recordFailedLogin(clientKey);
@@ -550,9 +543,9 @@ async function startServer(): Promise<void> {
         return;
       }
       clearFailedLogins(clientKey);
-      const token = signAdminToken(email);
+      const token = signAdminToken(singleEmail);
       setSessionCookie(req, res, token);
-      res.json({ success: true, token, email });
+      res.json({ success: true, token, email: singleEmail });
       return;
     }
 
